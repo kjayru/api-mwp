@@ -56,6 +56,7 @@ Se validan al arrancar (`src/config/env.ts`); la API no inicia si falta alguna o
 | `SMTP_SECURE` | no | `true` en el puerto 465 | TLS implícito (`true`/`false`); si no, STARTTLS |
 | `ADMIN_URL` | no | `http://localhost:3002` | URL de admin-mwp para el enlace del email (`<ADMIN_URL>/leads/<id>`) |
 | `PREVIEW_SECRET` | no | — | Mínimo 32 caracteres. Secreto compartido con front-mwp (solo servidor): firma los tokens de vista previa de borradores y viaja en `x-preview-secret`. Sin él, los endpoints de vista previa responden 503 `preview_disabled` (docs/API.md 12.1) |
+| `RETENTION_MONTHS` | no | `24` | Meses tras el último contacto antes de borrar conversaciones y leads con `npm run retention`. Entero >= 12; otro valor aborta el comando |
 | `FRONT_URL` | no | `http://localhost:3000` | Origen público del sitio; la vista previa devuelve `<FRONT_URL>/api/draft?token=...` |
 
 ## Puertos del workspace
@@ -82,7 +83,20 @@ Se validan al arrancar (`src/config/env.ts`); la API no inicia si falta alguna o
 | `db:seed` | Carga los datos de desarrollo (`prisma db seed`); se puede repetir sin duplicar nada |
 | `db:studio` | Prisma Studio |
 | `user:set-password` | Cambia la contraseña de un usuario y cierra sus sesiones: `NEW_PASSWORD=... npm run user:set-password -- <email>` |
+| `retention` | Purga de retención: **simulacro por defecto**, no escribe nada; `npm run retention -- --apply` borra. Ver "Retención de datos" |
 | `prisma:generate` | Regenera el cliente en `src/generated/prisma` (no se versiona) |
+
+## Retención de datos
+
+La política de privacidad promete conservar conversaciones y datos de contacto como máximo 24 meses desde el último contacto. `npm run retention` lo aplica; no hay planificador dentro de la API (lo lanzará un timer de systemd).
+
+- **Simulacro por defecto**: sin flags no escribe nada y muestra cuántas filas borraría. Borra solo con `--apply`; cualquier otro flag aborta con código distinto de 0.
+- Periodo: `RETENTION_MONTHS` (24 por defecto, entero >= 12; otro valor aborta). El corte se calcula una vez por ejecución.
+- Último contacto de un lead = el mayor de `createdAt`, `updatedAt`, el último mensaje de su conversación y `start`/`createdAt` de sus reuniones. Si es anterior al corte se borra el lead (también los ya eliminados con `deletedAt`) y sus reuniones. Una conversación se borra con sus mensajes si su última actividad es anterior al corte y ningún lead que se conserve la referencia (ni una reunión de un lead conservado). No toca ninguna otra tabla.
+- Borra por lotes; cada lote vuelve a comprobar las condiciones dentro de su transacción (con bloqueo de filas).
+- La salida solo contiene recuentos, fechas (más antigua y más reciente por categoría) y hasta 20 ids; nunca datos personales.
+- En el servidor, desde `/srv/mwp/api` tras `npm ci --include=dev && npm run build`: `npm run retention` y `npm run retention -- --apply`. Ejecuta el TypeScript con el type stripping nativo de Node, igual que el seed.
+- No borra los eventos ya creados en Google Calendar ni los emails ya enviados.
 
 ## Modelo de datos (Fase 2)
 

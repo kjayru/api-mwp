@@ -29,6 +29,7 @@
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
     "prisma:generate": "prisma generate",
+    "retention": "node --experimental-strip-types --import ./prisma/ts-resolve-hook.mjs prisma/retention.ts",
     "user:set-password": "node --experimental-strip-types --import ./prisma/ts-resolve-hook.mjs prisma/set-password.ts"
   },
   "dependencies": {

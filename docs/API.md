@@ -1148,6 +1148,8 @@ for (;;) {
 
 `Conversation` (`id`, `visitorId`, `locale`, `caseSlug`, `hasLead`, `unanswered`, `messageCount`, `lastMessageAt`, `ipHash` = HMAC of the IP, never the IP) and its `Message` rows: the visitor message (with the context sent to the model) and the final answer with `sources`, `toolCalls` (name, input, status and a short outcome, no fragment texts), `usage`, `model` (the model that answered; a fallback model after a refusal) and `stopReason`. A failed turn stores an answer with `stopReason: "error"`.
 
+**Retention.** Conversations (with their messages) and leads (with their meetings) are kept at most `RETENTION_MONTHS` (default 24, integer >= 12) after the last contact; the privacy policy promises 24 months. `npm run retention` purges them: it is a dry run that writes nothing unless `--apply` is passed, unknown flags abort, and it is meant to be run by an external timer (the API has no scheduler). A lead's last contact is the latest of its `createdAt`, `updatedAt`, its conversation's last message and its meetings' `start`/`createdAt`; older than the cutoff means hard delete, soft-deleted leads included. A conversation goes when its last activity is older than the cutoff and no kept lead (or meeting of a kept lead) references it. No other table is touched. The output has counts, oldest/newest last-contact dates and at most 20 ids, never personal data. It does **not** delete events already created in Google Calendar nor emails already sent (lead notices): those live outside the database.
+
 ### 10.6 Knowledge base sync
 
 Automatic and **fire-and-forget** (like the revalidation webhook: the admin request never waits for it or fails because of it), on one in-process queue:

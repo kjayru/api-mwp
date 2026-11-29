@@ -9,6 +9,9 @@ import {
 import { HttpAdapterHost } from '@nestjs/core';
 import { STATUS_CODES } from 'node:http';
 
+const BODY_PARSER_TOO_LARGE = 'request entity too large';
+const BODY_TOO_LARGE = 'El cuerpo de la petición es demasiado grande';
+
 export interface ErrorResponse {
   statusCode: number;
   error: string;
@@ -74,6 +77,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
         error = body.error ?? exception.name;
         details = body.details;
       }
+      // Nest 12 maps body-parser's 413 itself, with the English message. Our
+      // own 413s (uploads) keep theirs.
+      if (
+        statusCode === HttpStatus.PAYLOAD_TOO_LARGE &&
+        message === BODY_PARSER_TOO_LARGE
+      ) {
+        error = STATUS_CODES[statusCode] ?? error;
+        message = BODY_TOO_LARGE;
+      }
     } else if (isExposedClientError(exception)) {
       // Express body-parser errors that Nest does not map (it only maps invalid
       // JSON to 400), e.g. 413 for a body above the JSON limit.
@@ -81,7 +93,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       error = STATUS_CODES[statusCode] ?? 'Error';
       message =
         statusCode === HttpStatus.PAYLOAD_TOO_LARGE
-          ? 'El cuerpo de la petición es demasiado grande'
+          ? BODY_TOO_LARGE
           : exception.message;
     } else {
       this.logger.error(
