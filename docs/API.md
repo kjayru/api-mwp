@@ -1563,7 +1563,7 @@ The query and hash are removed, trailing `/` is dropped (except for `/es` and `/
 
 ```json
 {
-  "contactEmail": "hola@miwebprofesional.com",
+  "contactEmail": "contacto@miwebprofesional.com",
   "whatsapp": "51987654321",
   "socialLinks": { "linkedin": "https://…", "github": null, "instagram": null },
   "businessHours": { "mon": [{ "start": "08:00", "end": "19:00" }], "sun": [] },
@@ -1577,7 +1577,7 @@ The query and hash are removed, trailing `/` is dropped (except for `/es` and `/
 
 ```json
 {
-  "contactEmail": "hola@miwebprofesional.com",
+  "contactEmail": "contacto@miwebprofesional.com",
   "notificationEmail": "leads@miwebprofesional.com",
   "whatsapp": "51987654321",
   "socialLinks": { "linkedin": "https://…", "github": null, "instagram": null },

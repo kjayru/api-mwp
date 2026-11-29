@@ -500,7 +500,7 @@ const weekday = [{ start: '08:00', end: '19:00' }];
 
 export const siteSettings = {
   // Sample contact data; editable from the admin (Ajustes).
-  contactEmail: 'hola@miwebprofesional.com',
+  contactEmail: 'contacto@miwebprofesional.com',
   whatsapp: '51900000000',
   socialLinks: {
     linkedin: 'https://www.linkedin.com/company/miwebprofesional',
