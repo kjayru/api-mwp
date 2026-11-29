@@ -4,6 +4,7 @@ import type { Locale } from '../../generated/prisma/enums.js';
 import type { AssistantToolName } from '../assistant-settings/assistant-settings.constants.js';
 import type { AssistantSettingsView } from '../assistant-settings/assistant-settings.service.js';
 import type { KnowledgeHit } from '../knowledge/knowledge-search.service.js';
+import { AssistantBudgetService } from './assistant-budget.service.js';
 import { CitationStreamFilter } from './citations.js';
 import {
   MODEL_CLIENT,
@@ -54,6 +55,7 @@ export type TurnStopReason =
   | 'max_tokens'
   | 'refusal'
   | 'tool_limit'
+  | 'budget'
   | 'aborted'
   | 'stop_sequence'
   | 'pause_turn'
@@ -95,12 +97,16 @@ const COPY = {
       'Lo siento, no puedo ayudarte con esa consulta. Si quieres, puedo ponerte en contacto con el equipo.',
     incomplete:
       'Lo siento, no pude completar la respuesta. ¿Puedes reformular tu pregunta?',
+    budget:
+      'Lo siento, el asistente alcanzó su límite diario de uso. Si quieres, escríbenos desde la página de contacto y te responderemos.',
   },
   EN: {
     refusal:
       "Sorry, I can't help with that request. If you like, I can put you in touch with the team.",
     incomplete:
       "Sorry, I couldn't finish the answer. Could you rephrase your question?",
+    budget:
+      'Sorry, the assistant reached its daily usage limit. If you like, write to us from the contact page and we will get back to you.',
   },
 } as const;
 
@@ -160,7 +166,9 @@ export function citedSources(
 }
 
 function isAbort(error: unknown, signal?: AbortSignal): boolean {
-  return Boolean(signal?.aborted) || error instanceof Anthropic.APIUserAbortError;
+  return (
+    Boolean(signal?.aborted) || error instanceof Anthropic.APIUserAbortError
+  );
 }
 
 /**
@@ -176,6 +184,7 @@ export class AssistantEngineService {
   constructor(
     @Inject(MODEL_CLIENT) private readonly client: ModelClient,
     private readonly tools: AssistantToolsService,
+    private readonly budget: AssistantBudgetService,
   ) {}
 
   get configured(): boolean {
@@ -224,6 +233,13 @@ export class AssistantEngineService {
       // Text of separate model calls ("Let me check..." + the answer) is
       // separated by a blank line.
       let separate = text.length > 0;
+      // Worst case reserved before EVERY request, tool rounds and re-issues
+      // included (docs/API.md 13.4). Throws for an unpriced model (fail closed).
+      const reserved = await this.budget.reserve(request);
+      if (!reserved.ok) {
+        stopReason = 'budget';
+        break;
+      }
       let message: ModelMessage;
       try {
         const stream = this.client.stream(request, { signal });
@@ -244,7 +260,10 @@ export class AssistantEngineService {
           stopReason = 'aborted';
           break;
         }
-        if (error instanceof Anthropic.APIError || jsonRetries >= MAX_JSON_RETRIES) {
+        if (
+          error instanceof Anthropic.APIError ||
+          jsonRetries >= MAX_JSON_RETRIES
+        ) {
           throw error;
         }
         // With eager input streaming, a tool input that is not valid JSON
@@ -256,6 +275,14 @@ export class AssistantEngineService {
         continue;
       }
 
+      // A request that fails or is aborted has unknown usage: its reservation stays.
+      await this.budget.settle(reserved.reservation, message.model, {
+        inputTokens: message.usage.input_tokens,
+        outputTokens: message.usage.output_tokens,
+        cacheReadInputTokens: message.usage.cache_read_input_tokens ?? 0,
+        cacheCreationInputTokens:
+          message.usage.cache_creation_input_tokens ?? 0,
+      });
       usage.requests++;
       usage.inputTokens += message.usage.input_tokens;
       usage.outputTokens += message.usage.output_tokens;
@@ -279,7 +306,10 @@ export class AssistantEngineService {
         break;
       }
       if (reason === 'pause_turn') {
-        messages.push({ role: 'assistant', content: echoableContent(message.content) });
+        messages.push({
+          role: 'assistant',
+          content: echoableContent(message.content),
+        });
         if (round++ < MAX_TOOL_ROUNDS) continue;
         stopReason = 'pause_turn';
         break;
@@ -293,7 +323,10 @@ export class AssistantEngineService {
         break;
       }
 
-      messages.push({ role: 'assistant', content: echoableContent(message.content) });
+      messages.push({
+        role: 'assistant',
+        content: echoableContent(message.content),
+      });
       const results = await Promise.all(
         toolUses.map(async (block): Promise<ToolResult> => {
           sink.tool?.({ name: block.name, status: 'started' });
@@ -305,7 +338,8 @@ export class AssistantEngineService {
           toolCalls.push(execution.record);
           if (block.name === 'buscar_casos' && !execution.isError) {
             searched = true;
-            for (const hit of execution.hits ?? []) hits.set(hit.sourceKey, hit);
+            for (const hit of execution.hits ?? [])
+              hits.set(hit.sourceKey, hit);
           }
           return {
             type: 'tool_result',
@@ -330,6 +364,16 @@ export class AssistantEngineService {
       const friendly = friendlyMessage(locale, 'refusal');
       sink.delta?.(text ? `\n\n${friendly}` : friendly);
       text = friendly;
+    } else if (stopReason === 'budget') {
+      // Mid-turn: keep what was streamed and end with the limit message.
+      const friendly = friendlyMessage(locale, 'budget');
+      emit(
+        text.trim()
+          ? `
+
+${friendly}`
+          : friendly,
+      );
     } else if (
       (stopReason === 'max_tokens' || stopReason === 'tool_limit') &&
       !text.trim()
@@ -343,7 +387,11 @@ export class AssistantEngineService {
       sources:
         stopReason === 'refusal'
           ? []
-          : citedSources(filter.cited, hits, !unanswered && text.trim().length > 0),
+          : citedSources(
+              filter.cited,
+              hits,
+              !unanswered && text.trim().length > 0,
+            ),
       toolCalls,
       usage,
       model,

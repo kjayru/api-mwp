@@ -1,5 +1,6 @@
 import { ExecutionContext, Injectable } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
+import { ipTracker } from '../../common/client-ip.js';
 
 /** Page views counted per minute and per IP. */
 export const TRACK_THROTTLE = { ttl: 60_000, limit: 60 } as const;
@@ -15,7 +16,7 @@ export const TRACK_THROTTLED = Symbol('trackThrottled');
 @Injectable()
 export class TrackThrottlerGuard extends ThrottlerGuard {
   protected async getTracker(req: Record<string, any>): Promise<string> {
-    return `ip:${String(req.ip ?? req.socket?.remoteAddress ?? 'unknown')}`;
+    return ipTracker(req);
   }
 
   protected async throwThrottlingException(

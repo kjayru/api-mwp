@@ -18,6 +18,23 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
     cacheWrite: 2.5,
     cacheRead: 0.1,
   },
+  // The other models offered in the assistant settings.
+  'claude-opus-5-5': { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
+  'claude-haiku-4-5': {
+    input: 1,
+    output: 5,
+    cacheWrite: 1.25,
+    cacheRead: 0.1,
+  },
+  // Models the server-side refusal fallback may run instead.
+  'claude-sonnet-5': { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
+  'claude-opus-4-8': { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
+};
+
+/** Models that may answer instead of the requested one (`fallbacks: "default"`). */
+export const FALLBACK_MODELS: Readonly<Record<string, readonly string[]>> = {
+  'claude-sonnet-5-5': ['claude-sonnet-5'],
+  'claude-opus-5-5': ['claude-opus-4-8'],
 };
 
 export interface TokenCounts {

@@ -2,6 +2,11 @@ import { Injectable } from '@nestjs/common';
 import type { Lead } from '../../generated/prisma/client.js';
 import type { Locale } from '../../generated/prisma/enums.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import {
+  DailyLimitError,
+  DailyLimitsService,
+  SCOPE_LEADS_IP,
+} from '../limits/daily-limits.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 
 export interface ChatLeadInput {
@@ -32,16 +37,30 @@ export class ChatLeadsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
+    private readonly limits: DailyLimitsService,
   ) {}
 
-  /** Emails the team (fire-and-forget) only when the lead is new, not on updates. */
+  /**
+   * Emails the team (fire-and-forget) only when the lead is new, not on updates.
+   * A new lead reserves one of the IP's daily leads (`ipKey`, see
+   * DailyLimitsService.ipKey) in the same transaction and throws DailyLimitError
+   * when the cap is reached; updates never count.
+   */
   async upsert(
     conversationId: string,
     locale: Locale,
     input: ChatLeadInput,
     options: UpsertOptions = {},
+    ipKey: string = this.limits.ipKey(undefined),
   ): Promise<{ lead: Lead; created: boolean }> {
-    const result = await this.write(conversationId, locale, input, options);
+    const result = await this.write(
+      conversationId,
+      locale,
+      input,
+      options,
+      ipKey,
+      await this.limits.today(),
+    );
     if (result.created) void this.notifications.notifyNewLead(result.lead);
     return result;
   }
@@ -51,6 +70,8 @@ export class ChatLeadsService {
     locale: Locale,
     input: ChatLeadInput,
     options: UpsertOptions,
+    ipKey: string,
+    day: string,
   ): Promise<{ lead: Lead; created: boolean }> {
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.lead.findFirst({
@@ -67,8 +88,13 @@ export class ChatLeadsService {
         interest: keep(existing?.interest)
           ? undefined
           : input.interest || undefined,
-        message: keep(existing?.message) ? undefined : input.summary || undefined,
+        message: keep(existing?.message)
+          ? undefined
+          : input.summary || undefined,
       };
+      if (!existing && !(await this.limits.reserveLead(ipKey, day, tx))) {
+        throw new DailyLimitError(SCOPE_LEADS_IP);
+      }
       const lead = existing
         ? await tx.lead.update({ where: { id: existing.id }, data })
         : await tx.lead.create({

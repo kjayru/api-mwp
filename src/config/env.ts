@@ -64,6 +64,21 @@ export function parseMailFrom(value: string): MailAddress | null {
   return name ? { name, email } : { email };
 }
 
+export const DEFAULT_MEETINGS_PER_IP_DAY = 2;
+export const DEFAULT_MEETINGS_PER_DAY = 10;
+export const DEFAULT_LEADS_PER_IP_DAY = 5;
+export const DEFAULT_DAILY_BUDGET_USD = 3;
+/** Counters are 32-bit integers of micro-USD: 1000 USD = 1e9 fits with room. */
+export const MAX_DAILY_BUDGET_USD = 1000;
+
+/** Positive integer; empty means "use the default". */
+function positiveInt(fallback: number) {
+  return z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().max(1_000_000).default(fallback),
+  );
+}
+
 const optionalString = z.preprocess(emptyToUndefined, z.string().optional());
 
 const envSchema = z
@@ -211,6 +226,20 @@ const envSchema = z
         .url({ protocol: /^https?$/ })
         .default('http://localhost:3000')
         .transform((value) => value.replace(/\/+$/, '')),
+    ),
+    // --- Daily limits (Phase 7, docs/API.md 13) ---
+    // Calendar day in SiteSettings.timezone. Counted in daily_counters.
+    MEETINGS_PER_IP_DAY: positiveInt(DEFAULT_MEETINGS_PER_IP_DAY),
+    MEETINGS_PER_DAY: positiveInt(DEFAULT_MEETINGS_PER_DAY),
+    LEADS_PER_IP_DAY: positiveInt(DEFAULT_LEADS_PER_IP_DAY),
+    // Hard cap over every model call of the day, in USD.
+    ASSISTANT_DAILY_BUDGET_USD: z.preprocess(
+      emptyToUndefined,
+      z.coerce
+        .number()
+        .positive()
+        .max(MAX_DAILY_BUDGET_USD)
+        .default(DEFAULT_DAILY_BUDGET_USD),
     ),
   })
   .superRefine((env, ctx) => {

@@ -5,6 +5,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
+import { ipTracker, normalizeClientIp } from '../../common/client-ip.js';
 
 /** Chat messages allowed per minute, per IP and per visitorId (separately). */
 export const CHAT_THROTTLE = { ttl: 60_000, limit: 10 } as const;
@@ -35,7 +36,7 @@ function throttled(req: Record<string, any>): HttpException {
 @Injectable()
 export class ChatIpThrottlerGuard extends ThrottlerGuard {
   protected async getTracker(req: Record<string, any>): Promise<string> {
-    return `ip:${String(req.ip ?? req.socket?.remoteAddress ?? 'unknown')}`;
+    return ipTracker(req);
   }
 
   protected async throwThrottlingException(
@@ -52,7 +53,7 @@ export class ChatVisitorThrottlerGuard extends ThrottlerGuard {
     const visitorId: unknown = req.body?.visitorId;
     return typeof visitorId === 'string' && visitorId.length > 0
       ? `visitor:${visitorId.slice(0, 64)}`
-      : `no-visitor:${String(req.ip ?? 'unknown')}`;
+      : `no-visitor:${normalizeClientIp(req.ip)}`;
   }
 
   protected async throwThrottlingException(

@@ -217,7 +217,7 @@ function seo(title: string, locale: Locale) {
 export const cases: CaseSeed[] = [
   {
     type: 'SAAS',
-    client: 'Estudio contable (cliente de prueba)',
+    client: 'Producto propio',
     anonymizeClient: false,
     year: 2025,
     technologies: ['dotnet-core', 'angular', 'sql-server'],

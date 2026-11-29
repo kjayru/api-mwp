@@ -3,6 +3,10 @@ import type { MeetingsService } from '../../calendar/meetings.service.js';
 import { DEFAULT_BUSINESS_HOURS } from '../../calendar/business-hours.js';
 import type { KnowledgeSearchService } from '../../knowledge/knowledge-search.service.js';
 import type { ChatLeadsService } from '../../leads/chat-leads.service.js';
+import {
+  DailyLimitError,
+  type DailyLimitsService,
+} from '../../limits/daily-limits.service.js';
 import { AssistantToolsService, describeBusinessHours } from './assistant-tools.service.js';
 
 type ToolUse = Anthropic.Beta.Messages.BetaToolUseBlock;
@@ -13,7 +17,16 @@ describe('AssistantToolsService', () => {
   const search = { search: vi.fn() };
   const leads = { upsert: vi.fn() };
   const meetings = { schedule: vi.fn(), settings: vi.fn() };
-  const context = { conversationId: 'conv-1', locale: 'ES' as const, caseSlug: 'contaflow-ia' };
+  const limits = {
+    ipKey: vi.fn(() => 'unknown-key'),
+    contactEmail: vi.fn(async (): Promise<string | null> => 'contacto@miwebprofesional.com'),
+  };
+  const context = {
+    conversationId: 'conv-1',
+    locale: 'ES' as const,
+    caseSlug: 'contaflow-ia',
+    ipKey: 'ip-key-1',
+  };
   let tools: AssistantToolsService;
 
   beforeEach(() => {
@@ -22,6 +35,7 @@ describe('AssistantToolsService', () => {
       search as unknown as KnowledgeSearchService,
       leads as unknown as ChatLeadsService,
       meetings as unknown as MeetingsService,
+      limits as unknown as DailyLimitsService,
     );
     leads.upsert.mockResolvedValue({
       lead: { id: 'lead-1', email: 'ana@example.com' },
@@ -129,13 +143,19 @@ describe('AssistantToolsService', () => {
     it('upserts the lead of the conversation and emits the lead event', async () => {
       const lead = vi.fn();
       const result = await tools.execute(use('crear_lead', input), context, { lead });
-      expect(leads.upsert).toHaveBeenCalledWith('conv-1', 'ES', {
-        name: 'Ana',
-        email: 'Ana@Example.com',
-        phone: undefined,
-        interest: 'SaaS para clínicas',
-        summary: 'Quiere una plataforma.',
-      });
+      expect(leads.upsert).toHaveBeenCalledWith(
+        'conv-1',
+        'ES',
+        {
+          name: 'Ana',
+          email: 'Ana@Example.com',
+          phone: undefined,
+          interest: 'SaaS para clínicas',
+          summary: 'Quiere una plataforma.',
+        },
+        {},
+        'ip-key-1',
+      );
       expect(lead).toHaveBeenCalledWith({ created: true });
       expect(result.record.summary).toEqual({ leadId: 'lead-1', created: true });
     });
@@ -182,9 +202,15 @@ describe('AssistantToolsService', () => {
         'ES',
         expect.objectContaining({ name: 'Ana', interest: 'Plataforma SaaS' }),
         { fillOnly: true },
+        'ip-key-1',
       );
       expect(meetings.schedule).toHaveBeenCalledWith(
-        expect.objectContaining({ start, visitorTimeZone: 'America/Bogota', leadId: 'lead-1' }),
+        expect.objectContaining({
+          start,
+          visitorTimeZone: 'America/Bogota',
+          leadId: 'lead-1',
+          ipKey: 'ip-key-1',
+        }),
       );
       const body = JSON.parse(result.content);
       expect(body.estado).toBe('CONFIRMADA');
@@ -225,5 +251,87 @@ describe('AssistantToolsService', () => {
     expect(describeBusinessHours(DEFAULT_BUSINESS_HOURS)).toBe(
       'lunes: 08:00-19:00; martes: 08:00-19:00; miércoles: 08:00-19:00; jueves: 08:00-19:00; viernes: 08:00-19:00; sábado: 08:00-19:00; domingo: cerrado',
     );
+  });
+
+  describe('daily limits (docs/API.md 13.2 and 13.3)', () => {
+    const leadInput = {
+      nombre: 'Ana',
+      email: 'ana@example.com',
+      interes: 'SaaS',
+      resumen: 'Quiere un SaaS',
+    };
+    const meetingInput = {
+      nombre: 'Ana',
+      email: 'ana@example.com',
+      fecha_hora_preferida: '2026-11-25T10:00',
+      zona_horaria: 'America/Bogota',
+      motivo: 'Plataforma SaaS',
+    };
+
+    it('crear_lead over the lead cap: error result with the contact email, no lead event', async () => {
+      leads.upsert.mockRejectedValue(new DailyLimitError('leads_ip'));
+      const events = { lead: vi.fn(), meeting: vi.fn() };
+
+      const result = await tools.execute(use('crear_lead', leadInput), context, events);
+
+      expect(result.isError).toBe(true);
+      const body = JSON.parse(result.content);
+      expect(body.error).toMatch(/límite diario/);
+      expect(body.error).toContain('contacto@miwebprofesional.com');
+      expect(result.record.status).toBe('failed');
+      expect(result.record.summary).toMatchObject({ reason: 'daily_limit', scope: 'leads_ip' });
+      expect(events.lead).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the contact page when SiteSettings has no email', async () => {
+      limits.contactEmail.mockResolvedValueOnce(null);
+      leads.upsert.mockRejectedValue(new DailyLimitError('leads_ip'));
+      const result = await tools.execute(use('crear_lead', leadInput), context);
+      expect(JSON.parse(result.content).error).toMatch(/página de contacto/);
+    });
+
+    it('agendar_reunion over the meeting cap keeps the lead and returns an error result', async () => {
+      meetings.schedule.mockResolvedValue({ status: 'DAILY_LIMIT', scope: 'meetings_ip' });
+      const events = { lead: vi.fn(), meeting: vi.fn() };
+
+      const result = await tools.execute(use('agendar_reunion', meetingInput), context, events);
+
+      expect(result.isError).toBe(true);
+      const body = JSON.parse(result.content);
+      expect(body.error).toMatch(/reuniones nuevas/);
+      expect(body.error).toMatch(/datos de contacto sí quedaron registrados/);
+      expect(body.error).toContain('contacto@miwebprofesional.com');
+      expect(result.record.summary).toMatchObject({
+        reason: 'daily_limit',
+        scope: 'meetings_ip',
+        leadId: 'lead-1',
+      });
+      // The lead was created before the meeting was refused.
+      expect(events.lead).toHaveBeenCalledWith({ created: true });
+      expect(events.meeting).not.toHaveBeenCalled();
+    });
+
+    it('agendar_reunion over the lead cap (no lead yet) books nothing', async () => {
+      leads.upsert.mockRejectedValue(new DailyLimitError('leads_ip'));
+      const result = await tools.execute(use('agendar_reunion', meetingInput), context);
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content).error).toMatch(/límite diario/);
+      expect(meetings.schedule).not.toHaveBeenCalled();
+    });
+
+    it('uses the shared "unknown" key when the context carries no IP key', async () => {
+      meetings.schedule.mockResolvedValue({ status: 'DAILY_LIMIT', scope: 'meetings_total' });
+      const { ipKey: _ipKey, ...noKey } = context;
+      await tools.execute(use('agendar_reunion', meetingInput), noKey);
+      expect(meetings.schedule).toHaveBeenCalledWith(
+        expect.objectContaining({ ipKey: 'unknown-key' }),
+      );
+    });
+
+    it('other errors of the lead upsert are still internal errors', async () => {
+      leads.upsert.mockRejectedValue(new Error('db down'));
+      const result = await tools.execute(use('crear_lead', leadInput), context);
+      expect(JSON.parse(result.content).error).toMatch(/Error interno/);
+    });
   });
 });

@@ -22,6 +22,7 @@ This is the contract for **front-mwp** (public site) and **admin-mwp** (admin pa
 10. [Assistant](#10-assistant): `POST /assistant/chat` (SSE), knowledge base, FAQs, conversations, settings and dashboard
 11. [Leads, contact form, visits, settings, users and search](#11-leads-contact-form-visits-settings-users-and-search-phase-5) (Phase 5)
 12. [Draft preview, FAQ order and assistant usage](#12-draft-preview-faq-order-and-assistant-usage-phase-6) (Phase 6)
+13. [Daily limits, assistant budget and permanent erase](#13-daily-limits-assistant-budget-and-permanent-erase-phase-7) (Phase 7)
 
 ---
 
@@ -1148,7 +1149,7 @@ for (;;) {
 
 `Conversation` (`id`, `visitorId`, `locale`, `caseSlug`, `hasLead`, `unanswered`, `messageCount`, `lastMessageAt`, `ipHash` = HMAC of the IP, never the IP) and its `Message` rows: the visitor message (with the context sent to the model) and the final answer with `sources`, `toolCalls` (name, input, status and a short outcome, no fragment texts), `usage`, `model` (the model that answered; a fallback model after a refusal) and `stopReason`. A failed turn stores an answer with `stopReason: "error"`.
 
-**Retention.** Conversations (with their messages) and leads (with their meetings) are kept at most `RETENTION_MONTHS` (default 24, integer >= 12) after the last contact; the privacy policy promises 24 months. `npm run retention` purges them: it is a dry run that writes nothing unless `--apply` is passed, unknown flags abort, and it is meant to be run by an external timer (the API has no scheduler). A lead's last contact is the latest of its `createdAt`, `updatedAt`, its conversation's last message and its meetings' `start`/`createdAt`; older than the cutoff means hard delete, soft-deleted leads included. A conversation goes when its last activity is older than the cutoff and no kept lead (or meeting of a kept lead) references it. No other table is touched. The output has counts, oldest/newest last-contact dates and at most 20 ids, never personal data. It does **not** delete events already created in Google Calendar nor emails already sent (lead notices): those live outside the database.
+**Retention (manual tool, off by default).** The studio keeps conversations and leads as history, so nothing is scheduled and nothing is purged automatically; the API has no scheduler. `npm run retention` is an optional manual tool for purging data older than `RETENTION_MONTHS` (default 24, integer >= 12) after the last contact. It is a dry run that writes nothing unless `--apply` is passed, and unknown flags abort. A lead's last contact is the latest of its `createdAt`, `updatedAt`, its conversation's last message and its meetings' `start`/`createdAt`; older than the cutoff means hard delete, soft-deleted leads included. A conversation goes when its last activity is older than the cutoff and no kept lead (or meeting of a kept lead) references it. No other table is touched. The output has counts, oldest/newest last-contact dates and at most 20 ids, never personal data. It does **not** delete events already created in Google Calendar nor emails already sent (lead notices): those live outside the database. To erase one person's data on request use `DELETE /admin/leads/:id/permanent` (13.5).
 
 ### 10.6 Knowledge base sync
 
@@ -1770,3 +1771,90 @@ Assistant token usage and estimated cost. `days` is 1–365 (default 30). The da
 - **Unknown model:** a message stored without a model is reported as `"unknown"` (unpriced).
 - **`series`:** one entry per day, zeros included, oldest first.
 - **Excluded:** Voyage embeddings and admin test answers (`POST /admin/assistant/test`) are not included (test answers are never stored, so they cannot appear).
+
+
+---
+
+## 13. Daily limits, assistant budget and permanent erase (Phase 7)
+
+### 13.1 Daily counters
+
+All the daily limits below use one table, `daily_counters` (`day`, `scope`, `key`, `count`; primary key `(day, scope, key)`), instead of counting rows. Erasing a lead (13.5) therefore never gives quota back.
+
+- **Day:** the calendar day in `SiteSettings.timezone` (America/Lima by default). At local midnight a new row is used, so the limits reset by themselves; old rows are never read again.
+- **Reservation:** a limit is reserved with **one conditional upsert statement** (`INSERT ... ON CONFLICT DO UPDATE ... WHERE count + n <= cap RETURNING count`) before the lead is created or Google is called, so concurrent requests cannot exceed the cap. When nothing ends up created, the reservation is released. A reservation whose work was attempted is kept (for example a Google failure that becomes a `REQUESTED` meeting).
+- **Client IP key:** the IP of the **current request** (`req.ip`, see 11.0), not the IP of whoever created the conversation. It is normalised (IPv4-mapped IPv6 such as `::ffff:203.0.113.7` becomes `203.0.113.7`; every other IPv6 address becomes its `/64` prefix; an unknown or invalid IP is the single key `unknown`) and then HMAC-hashed with `JWT_SECRET` (same function as `Conversation.ipHash`). The IP itself is never stored. The same normalisation is used by the per-minute throttlers (login, refresh, password, chat, contact form and `/track`), so an IPv6 user cannot dodge them by changing the last 64 bits.
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `MEETINGS_PER_IP_DAY` | `2` | New meetings per client IP per day |
+| `MEETINGS_PER_DAY` | `10` | New meetings in total per day |
+| `LEADS_PER_IP_DAY` | `5` | New leads per client IP per day (form and chat together) |
+| `ASSISTANT_DAILY_BUDGET_USD` | `3` | Assistant spending cap per day (number > 0, at most 1000) |
+
+The three limits are positive integers; an invalid value stops the API at startup. An empty value means "use the default".
+
+### 13.2 New meetings per day (assistant tool `agendar_reunion`)
+
+A **new** meeting is a `BOOKED` or `REQUESTED` one. It counts once on the IP scope and once on the total scope. Not counted: `UNAVAILABLE` answers, `ALREADY_BOOKED`, and a request that replaces or is replaced within the same conversation (the conversation's existing `REQUESTED` meeting is updated, or superseded by the booking, without a new reservation). The reservation (IP and total together, in one transaction) happens right before Google Calendar is asked to create the event. The lead is created or updated before it (its own cap, 13.3), so a refused meeting never loses the lead.
+
+When a cap is reached the tool returns an **error result** to the model, telling it to apologise, to say that the contact data was kept when that is the case, and to give `SiteSettings.contactEmail`. The SSE protocol does not change: the visitor reads the model's apology (no `meeting` event is emitted). The admin test mode (`POST /admin/assistant/test`) has no meeting tool and is unaffected.
+
+### 13.3 New leads per IP per day (form and chat)
+
+Only a **new** lead consumes the cap; updating the lead of a conversation does not. The contact form's existing 5 per hour per IP stays. Honeypot hits and reCAPTCHA rejections do not consume the cap (it is reserved after both, in the same transaction that creates the lead).
+
+- **Contact form** (`POST /leads`): over the cap answers **429** in the usual error format, message in the `locale` of the body, `details: { "reason": "daily_limit" }` (the 5 per hour answer keeps `reason: "rate_limit"`).
+- **Chat:** `crear_lead` returns an error result (apologise, give `SiteSettings.contactEmail`). `agendar_reunion` over the lead cap, when the conversation has no lead yet, returns the same error result and books nothing (a meeting needs a lead).
+
+### 13.4 Daily assistant budget
+
+`ASSISTANT_DAILY_BUDGET_USD` is a hard cap over **all** model calls of the calendar day: public chat, tool rounds, aborted turns and admin test answers. It is counted in integer micro-USD in `daily_counters` (scope `assistant_budget`, key `all`).
+
+1. **Before every model request** (each tool round too) the API reserves a conservative worst case: `max_tokens` (8000) at the output price, plus an upper bound of the input (UTF-8 bytes of system, tools and messages as JSON, plus 5 % and 1024 tokens, one token per byte) at the most expensive input bucket (cache write). Prices come from `pricing.ts`; the highest price per bucket among the priced models is used, so a refusal fallback model cannot cost more than reserved. The reservation is one conditional upsert; it is refused when it would exceed the cap.
+2. **After the answer** the reservation is settled with the real usage (input, cache write, cache read and output tokens at the price of the model that answered, rounded up).
+3. **Unknown usage** (client abort, network or API error, an answering model without a price) keeps the whole reservation.
+4. **A model without a price** in `pricing.ts` fails closed: no request is made. Every model of the assistant settings is priced, and so is the model its refusal fallback may run; a unit test enforces it.
+5. A warning is logged once per day (per process) when the budget is exhausted.
+
+Responses:
+
+- `POST /assistant/chat`, before the stream opens: **503** `{ "message": "<unavailable text in the visitor's locale>", "details": { "reason": "daily_budget" } }` (nothing is stored). This check uses the smallest possible request; the real reservation of the first call can still be refused afterwards.
+- Mid-turn (the stream is already open): the answer ends with a friendly message ("Lo siento, el asistente alcanzó su límite diario...") and `done.stopReason` is `"budget"`.
+- `POST /admin/assistant/test`: **503** `details.reason: "daily_budget"` when nothing could be asked; otherwise the answer with `stopReason: "budget"`.
+
+### 13.5 Permanent erase of a lead (ADMIN only)
+
+`DELETE /admin/leads/:id/permanent` with body `{ "confirm": "<the lead's email>" }`. The match is case-insensitive (surrounding spaces ignored). `DELETE /admin/leads/:id` is still the soft delete (204) and is unchanged.
+
+Works on active and soft-deleted leads. In **one transaction, with row locks** it deletes the lead, its meetings, and its conversation with all its messages, but a conversation is deleted only when no **other** lead (soft-deleted ones included) and no meeting of another lead references it; otherwise it is kept (and its `hasLead` is recomputed). It does **not** touch Google Calendar nor emails already sent: `calendarEventIds` lists the Google events that stay behind so the admin can remove them by hand.
+
+**200**
+
+```json
+{ "leads": 1, "meetings": 2, "conversations": 1, "messages": 14, "calendarEventIds": ["abc123", "def456"] }
+```
+
+| Status | When |
+|---|---|
+| 400 | `confirm` missing or not a string (validation); email mismatch: `details: { "reason": "confirm_mismatch" }` |
+| 403 | Role other than `ADMIN` |
+| 404 | Unknown lead |
+
+The API log only has ids and counts (`Lead <id> permanently erased by <user id>: ...`), never names or emails. The erased data is not recoverable; the daily counters keep their count.
+
+### 13.6 Listing soft-deleted leads (ADMIN only)
+
+- `GET /admin/leads?deleted=true` lists **only** soft-deleted leads (same filters, sort, pagination and `countsByStatus`, over the deleted ones). Items add `deletedAt` (`null` for active leads). Without `deleted`, or with `deleted=false`, nothing changes. **403** for `EDITOR` when `deleted=true`.
+- `GET /admin/leads/:id?deleted=true` returns the detail of a soft-deleted lead (**404** if the lead is active or unknown, **403** for `EDITOR`). Without the parameter a deleted lead is still a **404**.
+
+### 13.7 Summary
+
+| Method | Path | Auth | Success / new errors |
+|---|---|---|---|
+| POST | `/leads` | public | 201; **429** `daily_limit` |
+| POST | `/assistant/chat` | public | SSE; **503** `daily_budget`, `model_unpriced`; `done.stopReason: "budget"` |
+| POST | `/admin/assistant/test` | ADMIN, EDITOR | 200; **503** `daily_budget`, `model_unpriced` |
+| GET | `/admin/leads?deleted=true` | ADMIN | 200 `{ data, meta }`; 403 for EDITOR |
+| GET | `/admin/leads/:id?deleted=true` | ADMIN | 200; 403 for EDITOR |
+| DELETE | `/admin/leads/:id/permanent` | ADMIN | 200 counts and `calendarEventIds`; 400 `confirm_mismatch`, 403, 404 |

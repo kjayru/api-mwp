@@ -24,6 +24,10 @@ import {
 } from '../../knowledge/knowledge-search.service.js';
 import { ChatLeadsService } from '../../leads/chat-leads.service.js';
 import {
+  DailyLimitError,
+  DailyLimitsService,
+} from '../../limits/daily-limits.service.js';
+import {
   isValidEmail,
   LeadInput,
   MeetingInput,
@@ -35,6 +39,11 @@ export interface ToolContext {
   conversationId: string | null;
   locale: Locale;
   caseSlug: string | null;
+  /**
+   * Counter key of the CURRENT request's client IP (DailyLimitsService.ipKey):
+   * the daily caps on new leads and meetings. Absent in the admin test mode.
+   */
+  ipKey?: string | null;
 }
 
 /** SSE side effects of the tools. */
@@ -113,6 +122,7 @@ export class AssistantToolsService {
     private readonly search: KnowledgeSearchService,
     private readonly leads: ChatLeadsService,
     private readonly meetings: MeetingsService,
+    private readonly limits: DailyLimitsService,
   ) {}
 
   async execute(
@@ -254,7 +264,7 @@ export class AssistantToolsService {
     block: ToolUse,
     context: ToolContext,
     events: ToolEvents,
-    fail: (message: string) => ToolExecution,
+    fail: (message: string, summary?: Record<string, unknown>) => ToolExecution,
   ): Promise<ToolExecution> {
     const input = this.parse(LeadInput, block);
     if (!input.ok) return this.invalid(block, input.content);
@@ -267,11 +277,31 @@ export class AssistantToolsService {
         `"${email}" no es un email válido. Pídele al visitante que lo revise.`,
       );
     }
-    const { lead, created } = await this.leads.upsert(
-      context.conversationId,
-      context.locale,
-      { name: nombre, email, phone: telefono, interest: interes, summary: resumen },
-    );
+    let result;
+    try {
+      result = await this.leads.upsert(
+        context.conversationId,
+        context.locale,
+        {
+          name: nombre,
+          email,
+          phone: telefono,
+          interest: interes,
+          summary: resumen,
+        },
+        {},
+        this.ipKeyOf(context),
+      );
+    } catch (error) {
+      if (error instanceof DailyLimitError) {
+        return fail(await this.limitMessage('leads', false), {
+          reason: 'daily_limit',
+          scope: error.scope,
+        });
+      }
+      throw error;
+    }
+    const { lead, created } = result;
     events.lead?.({ created });
     return {
       content: json({
@@ -326,17 +356,32 @@ export class AssistantToolsService {
       );
     }
 
-    const { lead, created } = await this.leads.upsert(
-      context.conversationId,
-      context.locale,
-      {
-        name: nombre,
-        email,
-        interest: motivo,
-        summary: `Pidió una reunión: ${motivo}`,
-      },
-      { fillOnly: true },
-    );
+    const ipKey = this.ipKeyOf(context);
+    let upserted;
+    try {
+      upserted = await this.leads.upsert(
+        context.conversationId,
+        context.locale,
+        {
+          name: nombre,
+          email,
+          interest: motivo,
+          summary: `Pidió una reunión: ${motivo}`,
+        },
+        { fillOnly: true },
+        ipKey,
+      );
+    } catch (error) {
+      // A meeting needs a lead: the lead cap refuses both.
+      if (error instanceof DailyLimitError) {
+        return fail(await this.limitMessage('leads', false), {
+          reason: 'daily_limit',
+          scope: error.scope,
+        });
+      }
+      throw error;
+    }
+    const { lead, created } = upserted;
     events.lead?.({ created });
 
     const outcome = await this.meetings.schedule({
@@ -347,7 +392,16 @@ export class AssistantToolsService {
       start,
       visitorTimeZone: zona_horaria,
       reason: motivo,
+      ipKey,
     });
+    if (outcome.status === 'DAILY_LIMIT') {
+      // The lead (within its own cap) is kept: only the meeting is refused.
+      return fail(await this.limitMessage('meetings', true), {
+        reason: 'daily_limit',
+        scope: outcome.scope,
+        leadId: lead.id,
+      });
+    }
     const settings = await this.meetings.settings();
     const language = context.locale === 'EN' ? 'en' : 'es';
     const both = (date: Date) => ({
@@ -391,10 +445,34 @@ export class AssistantToolsService {
                 reason: outcome.reason,
                 alternatives: outcome.alternatives.map((d) => d.toISOString()),
               }
-            : { meetingId: outcome.meetingId, start: outcome.start.toISOString() }),
+            : {
+                meetingId: outcome.meetingId,
+                start: outcome.start.toISOString(),
+              }),
         },
       },
     };
+  }
+
+  /** Key of the current request's IP; the shared "unknown" key when the context has none. */
+  private ipKeyOf(context: ToolContext): string {
+    return context.ipKey ?? this.limits.ipKey(undefined);
+  }
+
+  /** Error text for the model when a daily cap is reached (docs/API.md 13.2 and 13.3). */
+  private async limitMessage(
+    what: 'leads' | 'meetings',
+    leadKept: boolean,
+  ): Promise<string> {
+    const email = await this.limits.contactEmail();
+    const channel = email
+      ? `pídele que escriba a ${email}`
+      : 'pídele que use la página de contacto del sitio';
+    const subject =
+      what === 'meetings'
+        ? 'de reuniones nuevas. No se agendó ni se solicitó la reunión'
+        : 'de contactos nuevos. No se registró su contacto';
+    return `Se alcanzó el límite diario ${subject}. Discúlpate con el visitante, no prometas que el equipo lo contactará${leadKept ? ' por la reunión (sus datos de contacto sí quedaron registrados)' : ''} y ${channel}. No vuelvas a llamar a esta herramienta en esta conversación.`;
   }
 
   private describeOutcome(
@@ -408,6 +486,9 @@ export class AssistantToolsService {
     },
   ): Record<string, unknown> {
     switch (outcome.status) {
+      case 'DAILY_LIMIT':
+        // Handled by agendarReunion before describing.
+        return { estado: 'LIMITE_DIARIO' };
       case 'BOOKED':
         return {
           estado: 'CONFIRMADA',
@@ -437,7 +518,10 @@ export class AssistantToolsService {
           horario_laboral: helpers.hours,
           alternativas: outcome.alternatives.map((date) => ({
             ...helpers.both(date),
-            fecha_hora_para_agendar: formatLocalDateTime(date, helpers.visitorZone),
+            fecha_hora_para_agendar: formatLocalDateTime(
+              date,
+              helpers.visitorZone,
+            ),
           })),
           nota:
             outcome.alternatives.length > 0

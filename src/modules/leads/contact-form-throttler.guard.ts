@@ -5,6 +5,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
+import { ipTracker } from '../../common/client-ip.js';
 
 /** Contact form submissions allowed per hour and per IP. */
 export const CONTACT_FORM_THROTTLE = { ttl: 3_600_000, limit: 5 } as const;
@@ -22,7 +23,7 @@ const MESSAGES = {
 @Injectable()
 export class ContactFormThrottlerGuard extends ThrottlerGuard {
   protected async getTracker(req: Record<string, any>): Promise<string> {
-    return `ip:${String(req.ip ?? req.socket?.remoteAddress ?? 'unknown')}`;
+    return ipTracker(req);
   }
 
   protected async throwThrottlingException(

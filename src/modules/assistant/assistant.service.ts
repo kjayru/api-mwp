@@ -8,7 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHmac } from 'node:crypto';
+import { hashIp } from '../../common/client-ip.js';
 import { toDbLocale } from '../../common/i18n/locale.js';
 import type { Env } from '../../config/env.js';
 import type { Locale } from '../../generated/prisma/enums.js';
@@ -19,6 +19,11 @@ import {
 } from '../assistant-settings/assistant-settings.service.js';
 import { MeetingsService } from '../calendar/meetings.service.js';
 import { ConversationsService } from '../conversations/conversations.service.js';
+import { DailyLimitsService } from '../limits/daily-limits.service.js';
+import {
+  AssistantBudgetError,
+  AssistantBudgetService,
+} from './assistant-budget.service.js';
 import {
   AssistantEngineService,
   type CitedSource,
@@ -26,9 +31,15 @@ import {
   type TurnUsage,
 } from './assistant-engine.service.js';
 import type { AssistantTestDto, ChatRequestDto } from './dto/chat.dto.js';
-import { buildTurnContext } from './prompt.js';
+import type { ModelRequest } from './model-client.js';
+import {
+  buildModelRequest,
+  buildSystemPrompt,
+  buildTurnContext,
+} from './prompt.js';
 import type { SseStream } from './sse.js';
 import type { ToolCallRecord } from './tools/assistant-tools.service.js';
+import { toolsFor } from './tools/tool-definitions.js';
 
 type MessageParam = Anthropic.Beta.Messages.BetaMessageParam;
 
@@ -54,6 +65,8 @@ export interface PreparedTurn {
   userMessageId: string;
   locale: Locale;
   caseSlug: string | null;
+  /** Counter key of the request's client IP (daily caps on leads and meetings). */
+  ipKey: string;
   settings: AssistantSettingsView;
   messages: MessageParam[];
 }
@@ -108,6 +121,8 @@ export class AssistantService {
     private readonly conversations: ConversationsService,
     private readonly meetings: MeetingsService,
     private readonly prisma: PrismaService,
+    private readonly budget: AssistantBudgetService,
+    private readonly limits: DailyLimitsService,
     config: ConfigService<Env, true>,
   ) {
     this.ipSecret = config.get('JWT_SECRET', { infer: true });
@@ -118,18 +133,26 @@ export class AssistantService {
    * opens: 503 without API key, 404 for a conversation of another visitor,
    * 429 past the per-session limit. Stores the user message.
    */
-  async startTurn(dto: ChatRequestDto, ip: string | undefined): Promise<PreparedTurn> {
+  async startTurn(
+    dto: ChatRequestDto,
+    ip: string | undefined,
+  ): Promise<PreparedTurn> {
     const locale = toDbLocale(dto.locale);
     const copy = COPY[locale];
     if (!this.engine.configured) {
       throw new ServiceUnavailableException(copy.unavailable);
     }
     const settings = await this.settings.get();
+    // Daily budget: refuse before anything is stored or the stream opens.
+    await this.assertBudget(settings, dto.message, locale);
 
     let conversation = dto.conversationId
       ? await this.conversations.findById(dto.conversationId)
       : null;
-    if (dto.conversationId && (!conversation || conversation.visitorId !== dto.visitorId)) {
+    if (
+      dto.conversationId &&
+      (!conversation || conversation.visitorId !== dto.visitorId)
+    ) {
       throw new NotFoundException(copy.notFound);
     }
 
@@ -141,7 +164,7 @@ export class AssistantService {
         visitorId: dto.visitorId,
         locale,
         caseSlug: caseInfo?.slug ?? null,
-        ipHash: ip ? this.hashIp(ip) : null,
+        ipHash: ip ? hashIp(this.ipSecret, ip) : null,
       });
     } else {
       const sent = await this.conversations.countUserMessages(conversation.id);
@@ -168,18 +191,22 @@ export class AssistantService {
       caseSlug: caseInfo?.slug,
       caseTitle: caseInfo?.title,
     });
-    const userMessage = await this.conversations.addUserMessage(conversation.id, {
-      content: dto.message,
-      context,
-      locale,
-      caseSlug: caseInfo?.slug ?? null,
-    });
+    const userMessage = await this.conversations.addUserMessage(
+      conversation.id,
+      {
+        content: dto.message,
+        context,
+        locale,
+        caseSlug: caseInfo?.slug ?? null,
+      },
+    );
     const history = await this.conversations.history(conversation.id);
     return {
       conversationId: conversation.id,
       userMessageId: userMessage.id,
       locale,
       caseSlug: caseInfo?.slug ?? null,
+      ipKey: this.limits.ipKey(ip),
       settings,
       messages: toModelMessages(history as HistoryRow[]),
     };
@@ -203,6 +230,7 @@ export class AssistantService {
             conversationId: turn.conversationId,
             locale: turn.locale,
             caseSlug: turn.caseSlug,
+            ipKey: turn.ipKey,
           },
           signal,
         },
@@ -281,12 +309,28 @@ export class AssistantService {
       caseSlug: caseInfo?.slug,
       caseTitle: caseInfo?.title,
     });
-    const result = await this.engine.run({
-      settings,
-      tools: settings.enabledTools.filter((tool) => tool === 'buscar_casos'),
-      messages: [{ role: 'user', content: `${context}\n\n${dto.question}` }],
-      context: { conversationId: null, locale, caseSlug: caseInfo?.slug ?? null },
-    });
+    let result: EngineResult;
+    try {
+      result = await this.engine.run({
+        settings,
+        tools: settings.enabledTools.filter((tool) => tool === 'buscar_casos'),
+        messages: [{ role: 'user', content: `${context}\n\n${dto.question}` }],
+        context: {
+          conversationId: null,
+          locale,
+          caseSlug: caseInfo?.slug ?? null,
+        },
+      });
+    } catch (error) {
+      if (error instanceof AssistantBudgetError) {
+        throw this.budgetException(error.reason, locale);
+      }
+      throw error;
+    }
+    // Nothing could be asked: the admin gets the 503, not the visitor-facing text.
+    if (result.stopReason === 'budget' && result.usage.requests === 0) {
+      throw this.budgetException('daily_budget', locale);
+    }
     return {
       answer: result.text,
       sources: result.sources,
@@ -311,11 +355,46 @@ export class AssistantService {
     return row ? { slug: row.slug, title: row.title } : null;
   }
 
-  private hashIp(ip: string): string {
-    return createHmac('sha256', this.ipSecret)
-      .update(`ip:${ip}`)
-      .digest('hex')
-      .slice(0, 32);
+  /** The smallest request of a turn (no history): 503 when even it would not fit today. */
+  private async assertBudget(
+    settings: AssistantSettingsView,
+    message: string,
+    locale: Locale,
+  ): Promise<void> {
+    const probe: ModelRequest = buildModelRequest({
+      model: settings.model,
+      effort: settings.effort,
+      system: buildSystemPrompt(settings.instructions),
+      tools: toolsFor(settings.enabledTools),
+      messages: [{ role: 'user', content: message }],
+    });
+    try {
+      await this.budget.assertAvailable(probe);
+    } catch (error) {
+      if (error instanceof AssistantBudgetError) {
+        throw this.budgetException(error.reason, locale);
+      }
+      throw error;
+    }
+  }
+
+  private budgetException(
+    reason: 'daily_budget' | 'model_unpriced',
+    locale: Locale,
+  ): HttpException {
+    if (reason === 'model_unpriced') {
+      this.logger.error(
+        'The assistant model has no price in pricing.ts: refusing to call it (fail closed)',
+      );
+    }
+    return new HttpException(
+      {
+        message: COPY[locale].unavailable,
+        error: 'Service Unavailable',
+        details: { reason },
+      },
+      HttpStatus.SERVICE_UNAVAILABLE,
+    );
   }
 
   private logError(error: unknown): void {

@@ -296,3 +296,42 @@ describe('validateEnv', () => {
     });
   });
 });
+
+describe('daily limits env (Phase 7)', () => {
+  it('defaults to the approved limits', () => {
+    const env = validateEnv(required);
+    expect(env.MEETINGS_PER_IP_DAY).toBe(2);
+    expect(env.MEETINGS_PER_DAY).toBe(10);
+    expect(env.LEADS_PER_IP_DAY).toBe(5);
+    expect(env.ASSISTANT_DAILY_BUDGET_USD).toBe(3);
+  });
+
+  it('accepts overrides, and an empty value means the default', () => {
+    const env = validateEnv({
+      ...required,
+      MEETINGS_PER_IP_DAY: '4',
+      MEETINGS_PER_DAY: '',
+      LEADS_PER_IP_DAY: '9',
+      ASSISTANT_DAILY_BUDGET_USD: '0.5',
+    });
+    expect(env.MEETINGS_PER_IP_DAY).toBe(4);
+    expect(env.MEETINGS_PER_DAY).toBe(10);
+    expect(env.LEADS_PER_IP_DAY).toBe(9);
+    expect(env.ASSISTANT_DAILY_BUDGET_USD).toBe(0.5);
+  });
+
+  it.each([
+    ['MEETINGS_PER_IP_DAY', '0'],
+    ['MEETINGS_PER_IP_DAY', '-1'],
+    ['MEETINGS_PER_DAY', '1.5'],
+    ['LEADS_PER_IP_DAY', 'many'],
+    ['ASSISTANT_DAILY_BUDGET_USD', '0'],
+    ['ASSISTANT_DAILY_BUDGET_USD', '-3'],
+    ['ASSISTANT_DAILY_BUDGET_USD', 'free'],
+    ['ASSISTANT_DAILY_BUDGET_USD', '5000'],
+  ])('rejects %s=%s', (name, value) => {
+    expect(() => validateEnv({ ...required, [name]: value })).toThrow(
+      new RegExp(name),
+    );
+  });
+});

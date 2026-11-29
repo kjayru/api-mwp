@@ -3,6 +3,10 @@ import { FakeModelClient } from '../../../test/utils/fake-model-client.js';
 import type { AssistantSettingsView } from '../assistant-settings/assistant-settings.service.js';
 import type { KnowledgeHit } from '../knowledge/knowledge-search.service.js';
 import {
+  AssistantBudgetError,
+  type AssistantBudgetService,
+} from './assistant-budget.service.js';
+import {
   AssistantEngineService,
   echoableContent,
   friendlyMessage,
@@ -48,9 +52,15 @@ function searchResult(id: string, hits: KnowledgeHit[]): ToolExecution {
 describe('AssistantEngineService', () => {
   const model = new FakeModelClient();
   const tools = { execute: vi.fn() };
+  const budget = {
+    reserve: vi.fn(),
+    settle: vi.fn(async () => undefined),
+  };
+  const reservation = { day: '2026-11-29', micro: 100_000 };
   const engine = new AssistantEngineService(
     model,
     tools as unknown as AssistantToolsService,
+    budget as unknown as AssistantBudgetService,
   );
   const input = (overrides = {}) => ({
     settings,
@@ -63,6 +73,9 @@ describe('AssistantEngineService', () => {
   beforeEach(() => {
     model.reset();
     tools.execute.mockReset();
+    budget.reserve.mockReset();
+    budget.reserve.mockResolvedValue({ ok: true, reservation });
+    budget.settle.mockClear();
   });
 
   it('runs buscar_casos, streams the answer without markers and reports the cited sources', async () => {
@@ -260,6 +273,120 @@ describe('AssistantEngineService', () => {
     const result = await pending;
     expect(result.stopReason).toBe('aborted');
     expect(result.text).toBe('Parcial');
+  });
+
+  describe('daily budget', () => {
+    const tokens = (over = {}) => ({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      ...over,
+    });
+
+    it('reserves before EVERY request (each tool round) and settles each with its real usage', async () => {
+      tools.execute.mockResolvedValue(searchResult('tu_1', [hit('caso:a#0', 'A')]));
+      model.script(
+        {
+          toolUses: [{ id: 'tu_1', name: 'buscar_casos', input: { query: 'x' } }],
+          usage: { input_tokens: 300, output_tokens: 40 },
+        },
+        { text: ['Listo.'], usage: { input_tokens: 500, output_tokens: 60 } },
+      );
+
+      await engine.run(input());
+
+      expect(budget.reserve).toHaveBeenCalledTimes(2);
+      expect(budget.reserve.mock.calls[0][0]).toMatchObject({
+        model: 'claude-sonnet-5-5',
+        max_tokens: 8000,
+      });
+      expect(budget.settle).toHaveBeenCalledTimes(2);
+      expect(budget.settle).toHaveBeenNthCalledWith(
+        1,
+        reservation,
+        'claude-sonnet-5-5',
+        tokens({ inputTokens: 300, outputTokens: 40 }),
+      );
+      expect(budget.settle).toHaveBeenNthCalledWith(
+        2,
+        reservation,
+        'claude-sonnet-5-5',
+        tokens({ inputTokens: 500, outputTokens: 60 }),
+      );
+    });
+
+    it('settles with the model that answered (a fallback model) and with the cache buckets', async () => {
+      model.script({
+        text: ['Hola.'],
+        model: 'claude-fallback-1',
+        usage: { cache_read_input_tokens: 700, cache_creation_input_tokens: 50 },
+      });
+      await engine.run(input());
+      expect(budget.settle).toHaveBeenCalledWith(
+        reservation,
+        'claude-fallback-1',
+        tokens({ cacheReadInputTokens: 700, cacheCreationInputTokens: 50 }),
+      );
+    });
+
+    it('ends with the friendly limit message and makes no request when the first reservation is refused', async () => {
+      budget.reserve.mockResolvedValue({ ok: false, reason: 'exhausted' });
+      const deltas: string[] = [];
+      const result = await engine.run(input(), { delta: (t) => deltas.push(t) });
+
+      expect(model.requests).toHaveLength(0);
+      expect(result.stopReason).toBe('budget');
+      expect(result.usage.requests).toBe(0);
+      expect(result.text).toMatch(/límite diario/);
+      expect(deltas.join('')).toBe(result.text);
+    });
+
+    it('ends mid-turn after a tool round when the next reservation is refused, keeping the streamed text', async () => {
+      tools.execute.mockResolvedValue(searchResult('tu_1', [hit('caso:a#0', 'A')]));
+      budget.reserve
+        .mockResolvedValueOnce({ ok: true, reservation })
+        .mockResolvedValueOnce({ ok: false, reason: 'exhausted' });
+      model.script({
+        text: ['Déjame revisar.'],
+        toolUses: [{ id: 'tu_1', name: 'buscar_casos', input: { query: 'x' } }],
+      });
+
+      const result = await engine.run(input({ context: { conversationId: 'c', locale: 'EN' as const, caseSlug: null } }));
+
+      expect(model.requests).toHaveLength(1);
+      expect(result.stopReason).toBe('budget');
+      expect(result.text.startsWith('Déjame revisar.\n\nSorry, the assistant')).toBe(true);
+      expect(result.text).toMatch(/daily usage limit/);
+    });
+
+    it('keeps the reservation (no settle) when the usage is unknown: abort, API error', async () => {
+      const controller = new AbortController();
+      model.script({ text: ['Parcial'], hang: true });
+      const pending = engine.run(input({ signal: controller.signal }));
+      setTimeout(() => controller.abort(), 5);
+      await pending;
+      expect(budget.reserve).toHaveBeenCalledTimes(1);
+      expect(budget.settle).not.toHaveBeenCalled();
+
+      model.reset();
+      model.script({ error: new Anthropic.APIError(529, undefined, 'Overloaded', new Headers()) });
+      await expect(engine.run(input())).rejects.toBeInstanceOf(Anthropic.APIError);
+      expect(budget.settle).not.toHaveBeenCalled();
+    });
+
+    it('reserves again for a re-issued call and never settles the failed one', async () => {
+      model.script({ error: new SyntaxError('Unexpected token') }, { text: ['Hola.'] });
+      await engine.run(input());
+      expect(budget.reserve).toHaveBeenCalledTimes(2);
+      expect(budget.settle).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed: an unpriced model throws before any request', async () => {
+      budget.reserve.mockRejectedValue(new AssistantBudgetError('model_unpriced'));
+      await expect(engine.run(input())).rejects.toBeInstanceOf(AssistantBudgetError);
+      expect(model.requests).toHaveLength(0);
+    });
   });
 });
 

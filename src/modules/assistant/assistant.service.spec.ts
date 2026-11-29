@@ -10,6 +10,11 @@ import type { PrismaService } from '../../prisma/prisma.service.js';
 import type { AssistantSettingsService } from '../assistant-settings/assistant-settings.service.js';
 import type { MeetingsService } from '../calendar/meetings.service.js';
 import type { ConversationsService } from '../conversations/conversations.service.js';
+import type { DailyLimitsService } from '../limits/daily-limits.service.js';
+import {
+  AssistantBudgetError,
+  type AssistantBudgetService,
+} from './assistant-budget.service.js';
 import type { AssistantEngineService } from './assistant-engine.service.js';
 import {
   AssistantService,
@@ -79,6 +84,8 @@ describe('AssistantService', () => {
   };
   const meetings = { settings: vi.fn() };
   const prisma = { caseTranslation: { findMany: vi.fn() } };
+  const budget = { assertAvailable: vi.fn(async () => undefined) };
+  const limits = { ipKey: vi.fn((ip?: string) => `key:${ip ?? 'unknown'}`) };
   const config = { get: vi.fn().mockReturnValue('jwt-secret-for-tests') };
   let service: AssistantService;
 
@@ -108,6 +115,8 @@ describe('AssistantService', () => {
       conversations as unknown as ConversationsService,
       meetings as unknown as MeetingsService,
       prisma as unknown as PrismaService,
+      budget as unknown as AssistantBudgetService,
+      limits as unknown as DailyLimitsService,
       config as unknown as ConfigService<never, true>,
     );
   });
@@ -121,6 +130,41 @@ describe('AssistantService', () => {
       expect(error).toBeInstanceOf(ServiceUnavailableException);
       expect((error as Error).message).toContain('not available');
       expect(conversations.create).not.toHaveBeenCalled();
+    });
+
+    it('503 daily_budget before anything is stored when the day budget is exhausted', async () => {
+      budget.assertAvailable.mockRejectedValueOnce(
+        new AssistantBudgetError('daily_budget'),
+      );
+      const error = (await service
+        .startTurn(dto({ locale: 'en' }), '1.2.3.4')
+        .catch((e: unknown) => e)) as HttpException;
+      expect(error).toBeInstanceOf(HttpException);
+      expect(error.getStatus()).toBe(503);
+      expect(error.getResponse()).toMatchObject({
+        message: expect.stringContaining('not available'),
+        details: { reason: 'daily_budget' },
+      });
+      expect(conversations.create).not.toHaveBeenCalled();
+      expect(conversations.addUserMessage).not.toHaveBeenCalled();
+    });
+
+    it('503 model_unpriced (fail closed) for a model without a price', async () => {
+      budget.assertAvailable.mockRejectedValueOnce(
+        new AssistantBudgetError('model_unpriced'),
+      );
+      const error = (await service
+        .startTurn(dto(), '1.2.3.4')
+        .catch((e: unknown) => e)) as HttpException;
+      expect(error.getResponse()).toMatchObject({
+        details: { reason: 'model_unpriced' },
+      });
+    });
+
+    it('returns the counter key of the CURRENT request IP', async () => {
+      const turn = await service.startTurn(dto(), '203.0.113.9');
+      expect(turn.ipKey).toBe('key:203.0.113.9');
+      expect(limits.ipKey).toHaveBeenCalledWith('203.0.113.9');
     });
 
     it('creates a conversation with a hashed IP and stores the user message', async () => {
@@ -237,6 +281,7 @@ describe('AssistantService', () => {
       userMessageId: 'um-1',
       locale: 'ES',
       caseSlug: null,
+      ipKey: 'key:1.2.3.4',
       settings: settings as never,
       messages: [{ role: 'user', content: 'hola' }],
     };
@@ -290,6 +335,7 @@ describe('AssistantService', () => {
         conversationId: 'conv-1',
         locale: 'ES',
         caseSlug: null,
+        ipKey: 'key:1.2.3.4',
       });
       expect(conversations.completeTurn).toHaveBeenCalledWith(
         'conv-1',
@@ -409,6 +455,41 @@ describe('AssistantService', () => {
       });
       expect(conversations.addUserMessage).not.toHaveBeenCalled();
       expect(conversations.completeTurn).not.toHaveBeenCalled();
+    });
+
+    it('503 daily_budget when nothing could be asked (zero requests)', async () => {
+      engine.run.mockResolvedValue({
+        ...result,
+        stopReason: 'budget',
+        usage: { ...result.usage, requests: 0 },
+      });
+      const error = (await service
+        .test({ locale: 'es', question: '¿Precios?' } as never)
+        .catch((e: unknown) => e)) as HttpException;
+      expect(error.getStatus()).toBe(503);
+      expect(error.getResponse()).toMatchObject({
+        details: { reason: 'daily_budget' },
+      });
+    });
+
+    it('answers with stopReason budget when the budget ran out mid-test', async () => {
+      engine.run.mockResolvedValue({
+        ...result,
+        stopReason: 'budget',
+        usage: { ...result.usage, requests: 1 },
+      });
+      const out = await service.test({ locale: 'es', question: '¿Precios?' } as never);
+      expect(out.stopReason).toBe('budget');
+    });
+
+    it('503 model_unpriced when the engine refuses an unpriced model', async () => {
+      engine.run.mockRejectedValue(new AssistantBudgetError('model_unpriced'));
+      const error = (await service
+        .test({ locale: 'es', question: 'x' } as never)
+        .catch((e: unknown) => e)) as HttpException;
+      expect(error.getResponse()).toMatchObject({
+        details: { reason: 'model_unpriced' },
+      });
     });
 
     it('passes the published case of the slug in the context', async () => {

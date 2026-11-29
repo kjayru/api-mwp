@@ -57,6 +57,8 @@ Se validan al arrancar (`src/config/env.ts`); la API no inicia si falta alguna o
 | `ADMIN_URL` | no | `http://localhost:3002` | URL de admin-mwp para el enlace del email (`<ADMIN_URL>/leads/<id>`) |
 | `PREVIEW_SECRET` | no | — | Mínimo 32 caracteres. Secreto compartido con front-mwp (solo servidor): firma los tokens de vista previa de borradores y viaja en `x-preview-secret`. Sin él, los endpoints de vista previa responden 503 `preview_disabled` (docs/API.md 12.1) |
 | `RETENTION_MONTHS` | no | `24` | Meses tras el último contacto antes de borrar conversaciones y leads con `npm run retention`. Entero >= 12; otro valor aborta el comando |
+| `MEETINGS_PER_IP_DAY` / `MEETINGS_PER_DAY` / `LEADS_PER_IP_DAY` | no | `2` / `10` / `5` | Límites diarios (día natural de `SiteSettings.timezone`): reuniones nuevas por IP y en total, y leads nuevos por IP (formulario y chat). Enteros positivos. docs/API.md 13 |
+| `ASSISTANT_DAILY_BUDGET_USD` | no | `3` | Tope diario de gasto del asistente en USD (número > 0, máx. 1000); reserva el peor caso antes de cada llamada al modelo. docs/API.md 13.4 |
 | `FRONT_URL` | no | `http://localhost:3000` | Origen público del sitio; la vista previa devuelve `<FRONT_URL>/api/draft?token=...` |
 
 ## Puertos del workspace
@@ -88,7 +90,7 @@ Se validan al arrancar (`src/config/env.ts`); la API no inicia si falta alguna o
 
 ## Retención de datos
 
-La política de privacidad promete conservar conversaciones y datos de contacto como máximo 24 meses desde el último contacto. `npm run retention` lo aplica; no hay planificador dentro de la API (lo lanzará un timer de systemd).
+`npm run retention` (purga de datos con más de `RETENTION_MONTHS` desde el último contacto) es una herramienta **manual y opcional**: el estudio conserva los datos como historial, así que no está planificada (ni hay planificador dentro de la API ni timer de systemd) y por defecto no se ejecuta nunca. Para borrar los datos de una persona a petición, usa `DELETE /admin/leads/:id/permanent` (docs/API.md 13.5).
 
 - **Simulacro por defecto**: sin flags no escribe nada y muestra cuántas filas borraría. Borra solo con `--apply`; cualquier otro flag aborta con código distinto de 0.
 - Periodo: `RETENTION_MONTHS` (24 por defecto, entero >= 12; otro valor aborta). El corte se calcula una vez por ejecución.

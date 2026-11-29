@@ -685,3 +685,24 @@ model AssistantSettings {
 
   @@map("assistant_settings")
 }
+
+// ---------------------------------------------------------------------------
+// Daily limits (Phase 7)
+// ---------------------------------------------------------------------------
+
+/// Per-day counters: a limit is reserved with one conditional upsert, so it
+/// cannot be exceeded by concurrent requests, and deleting a lead never gives
+/// quota back. `day` is the calendar day in SiteSettings.timezone.
+/// scope: meetings_ip | meetings_total | leads_ip | assistant_budget (micro-USD).
+/// key: HMAC of the client IP (meetings_ip, leads_ip) or "all".
+model DailyCounter {
+  day       DateTime @db.Date
+  scope     String
+  key       String
+  count     Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@id([day, scope, key])
+  @@map("daily_counters")
+}

@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
 import {
+  IsBoolean,
   IsIn,
   IsOptional,
   IsString,
@@ -8,7 +9,11 @@ import {
 } from 'class-validator';
 import { IsOptionalNonNull } from '../../../common/validation/is-optional-non-null.js';
 import { PaginationQueryDto } from '../../../common/pagination/pagination.js';
-import { ToLowerCase, Trim } from '../../../common/validation/transforms.js';
+import {
+  ToBoolean,
+  ToLowerCase,
+  Trim,
+} from '../../../common/validation/transforms.js';
 import { LeadSource, LeadStatus } from '../../../generated/prisma/enums.js';
 
 export const LEAD_STATUSES = Object.values(LeadStatus);
@@ -55,6 +60,28 @@ export class AdminLeadsQueryDto extends PaginationQueryDto {
   @ToLowerCase()
   @IsIn(['asc', 'desc'], { message: 'order debe ser "asc" o "desc"' })
   order: 'asc' | 'desc' = 'desc';
+
+  /** true: only soft-deleted leads (ADMIN only; the controller answers 403 otherwise). */
+  @IsOptional()
+  @ToBoolean()
+  @IsBoolean({ message: 'deleted debe ser true o false' })
+  deleted?: boolean;
+}
+
+/** `GET /admin/leads/:id?deleted=true` */
+export class LeadDetailQueryDto {
+  @IsOptional()
+  @ToBoolean()
+  @IsBoolean({ message: 'deleted debe ser true o false' })
+  deleted?: boolean;
+}
+
+/** `DELETE /admin/leads/:id/permanent`: the lead's email, case-insensitive. */
+export class PermanentEraseDto {
+  @Trim()
+  @IsString({ message: 'confirm debe ser el email del lead' })
+  @MaxLength(320)
+  confirm!: string;
 }
 
 /** `PATCH /admin/leads/:id` */

@@ -9,12 +9,13 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import type { PublicUser } from '../users/entities/user.entity.js';
 import { PASSWORD_THROTTLE, REFRESH_THROTTLE } from './auth-throttle.js';
+import { AuthThrottlerGuard } from './auth-throttler.guard.js';
 import { AuthService } from './auth.service.js';
 import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
@@ -27,7 +28,7 @@ export class AuthController {
 
   /** 5 requests per minute per IP (see AuthModule). */
   @Public()
-  @UseGuards(ThrottlerGuard)
+  @UseGuards(AuthThrottlerGuard)
   @Post('login')
   @HttpCode(HttpStatus.OK)
   login(
@@ -40,7 +41,7 @@ export class AuthController {
 
   /** 30 requests per minute per IP (REFRESH_THROTTLE). */
   @Public()
-  @UseGuards(ThrottlerGuard)
+  @UseGuards(AuthThrottlerGuard)
   @Throttle({ default: REFRESH_THROTTLE })
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
@@ -65,7 +66,7 @@ export class AuthController {
   }
 
   /** Any logged-in user. Revokes the user's other sessions (docs/API.md 11.6). */
-  @UseGuards(ThrottlerGuard)
+  @UseGuards(AuthThrottlerGuard)
   @Throttle({ default: PASSWORD_THROTTLE })
   @Post('password')
   @HttpCode(HttpStatus.NO_CONTENT)

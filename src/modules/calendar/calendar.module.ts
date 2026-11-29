@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.js';
+import { LimitsModule } from '../limits/limits.module.js';
 import { CALENDAR_PROVIDER } from './calendar-provider.js';
 import { GoogleCalendarProvider } from './google-calendar.provider.js';
 import { MeetingsService } from './meetings.service.js';
 
 /** Google Calendar (availability and events) and the Meeting entity. */
 @Module({
+  imports: [LimitsModule],
   providers: [
     {
       provide: CALENDAR_PROVIDER,
