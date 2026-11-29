@@ -80,7 +80,7 @@ Every error, from any endpoint, has this shape:
 ### Auth
 
 - **Public endpoints** (section 2 and `/uploads`): no auth.
-- **Admin endpoints** (`/admin/...`): `Authorization: Bearer <accessToken>` from `POST /auth/login` or `POST /auth/refresh`. The roles `ADMIN` and `EDITOR` are both allowed everywhere in sections 2 to 10. Section 11 marks the endpoints that are **ADMIN only** (deleting leads, saving the settings, users).
+- **Admin endpoints** (`/admin/...`): `Authorization: Bearer <accessToken>` from `POST /auth/login` or `POST /auth/refresh`. After verifying the JWT, the API loads the user by id on every protected request: a user that no longer exists or is inactive gets **401** `No autenticado`, and `role` and `email` come from the database, never from the token (a demotion or promotion applies at once, and a token minted as ADMIN stops working on ADMIN routes the moment the user is demoted). Public routes do no lookup. If the database fails, the request fails with 5xx and never gets access. The roles `ADMIN` and `EDITOR` are both allowed everywhere in sections 2 to 10. Section 11 marks the endpoints that are **ADMIN only** (deleting leads, saving the settings, users).
 
 ### Caching
 
@@ -1635,7 +1635,7 @@ User shape (never includes `passwordHash`):
 
 The codes `email_taken` (409), `self_change` and `last_admin` (422), and `invalid_password` / `same_password` (400 of `POST /auth/password`) go in `details.reason` of the usual error format, like the assistant's 429, with a Spanish `message` that can be shown as is ("Ya existe un usuario con ese email", "No puedes cambiar tu propio rol ni desactivar tu propia cuenta", "Debe quedar al menos un administrador activo", "La contraseña actual no es correcta", "La nueva contraseña debe ser distinta de la actual"). Example: `{ "statusCode": 422, "error": "Unprocessable Entity", "message": "Debe quedar al menos un administrador activo", "details": { "reason": "last_admin" }, … }`. Sending your own current `role` or `isActive` unchanged is not a `self_change`.
 
-Deactivating a user (`isActive: false`) revokes all their refresh tokens, and a deactivated user cannot log in or refresh. An access token already issued stays valid until it expires (`JWT_ACCESS_TTL_SECONDS`, 15 min), as before. Users are never deleted. **404** for unknown ids. `role` is `ADMIN` \| `EDITOR`.
+Deactivating a user (`isActive: false`) revokes all their refresh tokens, and a deactivated user cannot log in or refresh. Access tokens are checked against the database on every admin request (see section 1), so a deactivation, a demotion or a promotion applies on the very next request, not when the access token expires. Users are never deleted. **404** for unknown ids. `role` is `ADMIN` \| `EDITOR`.
 
 `POST /auth/password` (any logged-in user) takes `{ currentPassword, newPassword }` (new password 12–128 characters, different from the current one). It returns **204**. A wrong `currentPassword` gives **400** `invalid_password`, and a new password equal to the current one **400** `same_password` (both in `details.reason`). A shorter or longer new password is a plain validation **400**. The call revokes all the user's refresh tokens except the one of the calling session, when the session can be identified. Otherwise it revokes them all, and the admin then renews or asks the user to log in again.
 
@@ -1712,19 +1712,29 @@ The front has `PREVIEW_SECRET` (the same value) and reads it server side only.
 - **400** for an invalid body (`type` is `case` or `post`; `locale` is lowercase `es` or `en`).
 - The token is signed with `PREVIEW_SECRET`, never with `JWT_SECRET`. Neither the token nor the secret is logged.
 
-**`POST /preview/resolve`** (`@Public`, requires the header `x-preview-secret`). The body is `{ "token": "..." }`. It returns **200** `{ "type": "case", "id": "...", "locale": "es", "slug": "contaflow-ia" }`, where `slug` is the current slug of that locale's translation.
+**`POST /preview/resolve`** (`@Public`, requires the header `x-preview-secret`). The body is `{ "token": "..." }`. It returns **200**:
+
+```json
+{
+  "type": "case", "id": "...", "locale": "es", "slug": "contaflow-ia",
+  "viewToken": "<jwt>", "viewExpiresAt": "2026-11-29T18:00:00.000Z"
+}
+```
+
+`slug` is the current slug of that locale's translation. `viewToken` is a JWT (HS256, signed with `PREVIEW_SECRET`, audience `preview-view`, **60 minutes**, payload `{ type, id, locale }`) scoped to that one draft. A preview token is never accepted as a view token, nor the reverse (the resolve endpoint answers `invalid_token` to a view token).
 
 - **401** `details.reason: "invalid_secret"` when the header is missing or wrong (compared in constant time).
 - **401** `details.reason: "invalid_token"` when the token is bad, expired, signed with another key or has another audience.
 - Responses carry `Cache-Control: no-store`.
 - **404** when the entity was deleted in the meantime.
 
-**`GET /preview/cases/:slug?locale=es|en`** and **`GET /preview/blog/:slug?locale=es|en`** (`@Public`, header `x-preview-secret`) return the **same shape as the public detail** (`GET /cases/:slug` and `GET /blog/:slug`).
+**`GET /preview/cases/:slug?locale=es|en`** and **`GET /preview/blog/:slug?locale=es|en`** (`@Public`, headers `x-preview-secret` and `x-preview-view: <viewToken>`) return the **same shape as the public detail** (`GET /cases/:slug` and `GET /blog/:slug`).
 
+- The view token is **required**. Missing, invalid, expired or wrong-audience gives **401** `details.reason: "invalid_view"`. The requested type (cases or blog), `locale` and `slug` must resolve to exactly the type, id and locale of the token; anything else (another draft, another locale, another type, the same entity under an old slug) is a plain **404**, which does not reveal whether another draft exists. A deleted entity is **404**. Tokens are never logged.
 - They find the slug among that locale's translations in **any status** (draft or published), excluding deleted entities.
 - Computed fields (`next`, `previous`, `alternates`, chips) follow the public rules, so a draft points only to published neighbours. A draft has no position among the published items, so a draft case has `next: null` and a draft post has `previous: null` and `next: null`. `alternates` is `null` for every locale that is not published (the previewed one included), and `publishedAt` is `null` for a draft case.
 - Responses carry `Cache-Control: no-store`.
-- **401** `details.reason: "invalid_secret"`, **404** unknown slug or deleted entity, **400** for a missing or invalid `locale`.
+- **401** `details.reason: "invalid_secret"` or `"invalid_view"`, **404** unknown slug, out-of-scope slug or deleted entity, **400** for a missing or invalid `locale`.
 
 These endpoints never appear in the sitemap. The front calls them only in draft mode.
 

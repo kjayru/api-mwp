@@ -153,14 +153,18 @@ export async function createUser(
   prisma: PrismaService,
   data: { id: string; name: string; role?: 'ADMIN' | 'EDITOR' },
 ): Promise<string> {
-  await prisma.user.create({
-    data: {
-      id: data.id,
-      email: `${data.id}@miwebprofesional.com`,
-      name: data.name,
-      role: data.role ?? 'EDITOR',
-      passwordHash: 'not-a-real-hash',
-    },
+  // Upsert: ensureTestUsers() may already have created this id (the guard needs it).
+  const row = {
+    email: `${data.id}@miwebprofesional.com`,
+    name: data.name,
+    role: data.role ?? 'EDITOR',
+    isActive: true,
+    passwordHash: 'not-a-real-hash',
+  };
+  await prisma.user.upsert({
+    where: { id: data.id },
+    create: { id: data.id, ...row },
+    update: row,
   });
   return data.id;
 }

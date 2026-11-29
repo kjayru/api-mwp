@@ -1,6 +1,7 @@
 // Idempotent development seed: run it as many times as you like (npm run db:seed).
-// - Admin user: created from SEED_ADMIN_*; on later runs only its role (ADMIN) and
-//   isActive are enforced. The password is never overwritten.
+// - Users: the admin is created from SEED_ADMIN_* ONLY when the users table is
+//   empty (password of at least 12 characters, no default). Otherwise the seed
+//   never writes to users and SEED_ADMIN_* are not needed (prisma/seed-admin.ts).
 // - SiteSettings: created once; later runs keep the values edited in the admin.
 // - Technologies, services, cases and blog posts: create-only (natural keys:
 //   technology slug or name, ES translation slug). Existing rows, edited or
@@ -25,8 +26,8 @@ import {
   DEFAULT_ASSISTANT_MODEL,
   DEFAULT_MAX_MESSAGES_PER_SESSION,
 } from '../src/modules/assistant-settings/assistant-settings.constants.js';
-import { hashPassword } from '../src/modules/auth/scrypt.js';
 import { loadBlogContent, seedBlogPosts } from './blog-content.js';
+import { seedAdmin } from './seed-admin.js';
 import {
   type CaseSeed,
   cases,
@@ -39,7 +40,6 @@ import {
 } from './seed-data.js';
 
 const LOCALES: Locale[] = ['ES', 'EN'];
-const MIN_PASSWORD_LENGTH = 8;
 const BLOG_CONTENT_DIR = fileURLToPath(
   new URL('./seed-content/blog/', import.meta.url),
 );
@@ -72,46 +72,6 @@ async function technologyIdsBySlug(
 
 function json(value: unknown): Prisma.InputJsonValue {
   return value as Prisma.InputJsonValue;
-}
-
-function readAdminEnv() {
-  const email = (process.env.SEED_ADMIN_EMAIL || 'admin@miwebprofesional.com')
-    .trim()
-    .toLowerCase();
-  const name = (process.env.SEED_ADMIN_NAME || 'Wile').trim();
-  const password = process.env.SEED_ADMIN_PASSWORD ?? '';
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    throw new Error(
-      `SEED_ADMIN_PASSWORD is required (at least ${MIN_PASSWORD_LENGTH} characters). ` +
-        'Set it in .env or in the environment before running the seed.',
-    );
-  }
-  return { email, name, password };
-}
-
-/** Returns the admin's id (author of the seeded blog posts). */
-async function seedAdmin(prisma: PrismaClient): Promise<string> {
-  const { email, name, password } = readAdminEnv();
-  const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) {
-    await prisma.user.update({
-      where: { email },
-      data: { role: 'ADMIN', isActive: true },
-    });
-    console.log(`  admin user ${email}: already exists (password unchanged)`);
-    return existing.id;
-  }
-  const { id } = await prisma.user.create({
-    data: {
-      email,
-      name,
-      role: 'ADMIN',
-      passwordHash: await hashPassword(password),
-    },
-    select: { id: true },
-  });
-  console.log(`  admin user ${email}: created`);
-  return id;
 }
 
 async function seedSiteSettings(prisma: PrismaClient) {

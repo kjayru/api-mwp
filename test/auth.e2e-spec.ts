@@ -396,6 +396,75 @@ describe('Auth (e2e, real database)', () => {
     });
   });
 
+  describe('live user check', () => {
+    const asUser = async (email: string, password: string) => ({
+      Authorization: `Bearer ${(await login(email, password).expect(200)).body.accessToken}`,
+    });
+
+    it('401 on the very next request after the user is deactivated', async () => {
+      const editor = await asUser(EDITOR.email, EDITOR.password);
+      await http().get('/api/v1/test-guards/any').set(editor).expect(200);
+      await prisma.user.update({
+        where: { email: EDITOR.email },
+        data: { isActive: false },
+      });
+      const res = await http()
+        .get('/api/v1/test-guards/any')
+        .set(editor)
+        .expect(401);
+      expect(res.body.message).toBe('No autenticado');
+    });
+
+    it('applies a demotion and a promotion at once', async () => {
+      const admin = await asUser(ADMIN.email, ADMIN.password);
+      await http().get('/api/v1/test-guards/admin').set(admin).expect(200);
+
+      await prisma.user.update({
+        where: { email: ADMIN.email },
+        data: { role: 'EDITOR' },
+      });
+      await http().get('/api/v1/test-guards/admin').set(admin).expect(403);
+      await http().get('/api/v1/test-guards/any').set(admin).expect(200);
+
+      await prisma.user.update({
+        where: { email: ADMIN.email },
+        data: { role: 'ADMIN' },
+      });
+      await http().get('/api/v1/test-guards/admin').set(admin).expect(200);
+
+      // The token was issued as EDITOR: the database wins, not the token.
+      const editor = await asUser(EDITOR.email, EDITOR.password);
+      await prisma.user.update({
+        where: { email: EDITOR.email },
+        data: { role: 'ADMIN' },
+      });
+      await http().get('/api/v1/test-guards/admin').set(editor).expect(200);
+    });
+
+    it('401 when the user row was deleted', async () => {
+      const editor = await asUser(EDITOR.email, EDITOR.password);
+      await prisma.refreshToken.deleteMany({
+        where: { user: { email: EDITOR.email } },
+      });
+      await prisma.user.delete({ where: { email: EDITOR.email } });
+      await http().get('/api/v1/test-guards/any').set(editor).expect(401);
+    });
+
+    it('fails closed (5xx, never access) when the database errors', async () => {
+      const editor = await asUser(EDITOR.email, EDITOR.password);
+      const stub = vi
+        .spyOn(prisma.user, 'findUnique')
+        .mockRejectedValue(new Error('db down'));
+      try {
+        const res = await http().get('/api/v1/test-guards/any').set(editor);
+        expect(res.status).toBeGreaterThanOrEqual(500);
+        expect(res.body).not.toHaveProperty('ok');
+      } finally {
+        stub.mockRestore();
+      }
+    });
+  });
+
   describe('global guards', () => {
     it('keeps @Public() routes public', async () => {
       await http().get('/api/v1/health').expect(200);

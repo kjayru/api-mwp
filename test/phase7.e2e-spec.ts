@@ -25,7 +25,7 @@ import {
   DailyLimitsService,
 } from '../src/modules/limits/daily-limits.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { accessToken, bearer } from './utils/auth.js';
+import { accessToken, bearer, ensureTestUsers } from './utils/auth.js';
 import { FakeModelClient } from './utils/fake-model-client.js';
 import {
   createTestApp,
@@ -191,6 +191,7 @@ describe('Phase 7 (e2e): daily limits, assistant budget and permanent erase', ()
 
   beforeEach(async () => {
     await truncateAll(prisma);
+    await ensureTestUsers(prisma);
     resetThrottler(app);
     model.reset();
     calendar.configured = false;

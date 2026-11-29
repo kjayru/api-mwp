@@ -8,7 +8,7 @@ import {
 import { EMBEDDINGS_PROVIDER } from '../src/modules/knowledge/embeddings/embeddings-provider.js';
 import { KnowledgeSyncService } from '../src/modules/knowledge/knowledge-sync.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { accessToken, bearer } from './utils/auth.js';
+import { accessToken, bearer, ensureTestUsers, mockUserWithUnknownRole } from './utils/auth.js';
 import { createCase, createTechnology } from './utils/content.js';
 import { FakeEmbeddingsProvider } from './utils/fake-embeddings.js';
 import { FakeModelClient } from './utils/fake-model-client.js';
@@ -96,6 +96,7 @@ describe('Assistant (e2e, mocked Claude and Voyage)', () => {
 
   beforeEach(async () => {
     await truncateAll(prisma);
+    await ensureTestUsers(prisma);
     resetThrottler(app);
     model.reset();
     await seedKnowledge();
@@ -508,8 +509,16 @@ describe('Assistant (e2e, mocked Claude and Voyage)', () => {
 
     it.each(adminRoutes)('%s %s: 401 without a token, 403 for a role that is not ADMIN/EDITOR', async (method, path) => {
       await (http() as any)[method](path).expect(401);
-      const viewer = bearer(accessToken(app, 'VIEWER' as never));
-      const res = await (http() as any)[method](path).set(viewer).expect(403);
+      // The guard reads the role from the database, whose enum has no other
+      // role, so the lookup is stubbed to return one.
+      const viewer = bearer(accessToken(app, 'EDITOR'));
+      const stub = mockUserWithUnknownRole(prisma, 'VIEWER');
+      let res;
+      try {
+        res = await (http() as any)[method](path).set(viewer).expect(403);
+      } finally {
+        stub.mockRestore();
+      }
       expect(res.body).toMatchObject({ statusCode: 403, error: 'Forbidden' });
     });
 

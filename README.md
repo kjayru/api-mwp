@@ -12,7 +12,7 @@ API de **miwebprofesional** (NestJS 12, ESM, Prisma 7, PostgreSQL + pgvector). L
 ```bash
 npm install          # también genera el cliente de Prisma (postinstall)
 cp .env.example .env # en Windows: copy .env.example .env
-# Edita .env: JWT_SECRET y SEED_ADMIN_PASSWORD son obligatorios (ver abajo)
+# Edita .env: JWT_SECRET es obligatorio; SEED_ADMIN_PASSWORD solo para el primer seed (ver abajo)
 npm run db:up        # PostgreSQL 17 + pgvector en localhost:5433
 npm run db:deploy    # aplica las migraciones
 npm run db:seed      # admin, ajustes, tecnologías, servicios, los 5 casos, el blog y las FAQ (idempotente)
@@ -33,11 +33,11 @@ Se validan al arrancar (`src/config/env.ts`); la API no inicia si falta alguna o
 | `DATABASE_URL` | sí | — | PostgreSQL (`postgresql://...`) |
 | `CORS_ORIGINS` | no | `http://localhost:3000,http://localhost:3002` | Orígenes permitidos, separados por comas |
 | `JWT_SECRET` | sí | — | Clave HS256 de los access tokens, mínimo 32 caracteres. Genera una con `node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"` |
-| `JWT_ACCESS_TTL_SECONDS` | no | `900` | Vida del access token (15 min) |
+| `JWT_ACCESS_TTL_SECONDS` | no | `900` | Vida del access token (15 min). Aun así, cada petición protegida relee el usuario en la base: desactivarlo o cambiarle el rol aplica de inmediato |
 | `REFRESH_TOKEN_TTL_DAYS` | no | `7` | Vida del refresh token |
-| `SEED_ADMIN_EMAIL` | no (solo seed) | `admin@miwebprofesional.com` | Email del admin que crea el seed |
+| `SEED_ADMIN_EMAIL` | no (solo seed) | `admin@miwebprofesional.com` | Email del admin que crea el seed (solo con la tabla de usuarios vacía) y autor preferido de los artículos nuevos |
 | `SEED_ADMIN_NAME` | no (solo seed) | `Wile` | Nombre del admin |
-| `SEED_ADMIN_PASSWORD` | **sí para el seed** | — | Contraseña inicial del admin (mínimo 8 caracteres). Sin ella el seed falla |
+| `SEED_ADMIN_PASSWORD` | solo en el primer seed | — | Contraseña inicial del admin (mínimo 12 caracteres, sin valor por defecto). Solo se exige cuando la tabla de usuarios está vacía; con usuarios existentes el seed no la necesita y no escribe en `users` |
 | `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | no | — | Telemetría de NestJS Observe (solo si están ambas) |
 | `UPLOADS_DIR` | no | `./uploads` | Carpeta donde se guardan las imágenes subidas (relativa al directorio de trabajo). Se sirve en `/uploads` |
 | `PUBLIC_UPLOADS_URL` | no | `http://localhost:3001/uploads` | URL pública de `UPLOADS_DIR`; las subidas devuelven `<PUBLIC_UPLOADS_URL>/<aaaa>/<mm>/<archivo>` |
@@ -123,7 +123,7 @@ Esquema en `prisma/schema.prisma`; migración `20261002202732_phase2_domain_mode
 
 `prisma/seed.ts` (contenido en `prisma/seed-data.ts`) se ejecuta con el *type stripping* nativo de Node y un pequeño hook (`prisma/ts-resolve-hook.mjs`) que resuelve los imports `./x.js` a `./x.ts`; así no hace falta `tsx` ni esbuild, que tienen scripts de instalación. Es idempotente:
 
-- **Admin:** se crea con `SEED_ADMIN_*`. En ejecuciones posteriores solo se fuerzan `role = ADMIN` e `isActive = true`; la contraseña nunca se sobrescribe.
+- **Admin:** se crea con `SEED_ADMIN_*` **solo si la tabla de usuarios está vacía** (contraseña de al menos 12 caracteres, obligatoria y sin valor por defecto). Con usuarios existentes el seed nunca escribe en `users` (no toca rol, `isActive` ni contraseña) y no necesita `SEED_ADMIN_*`. Un admin desactivado o degradado sigue así tras cada despliegue. Código en `prisma/seed-admin.ts`.
 - **SiteSettings:** se crea una vez; después se respetan los cambios hechos desde el admin.
 - **Tecnologías, servicios, casos y artículos del blog:** solo se crean si no existen (claves naturales: slug o nombre de la tecnología y slug ES de la traducción). Lo que ya existe —editado o borrado desde el admin— no se toca, así que el seed se puede repetir en QA sin perder contenido. Las tecnologías nuevas se añaden al final del orden actual.
 - **Blog:** ver "Seed del blog" más abajo.
@@ -131,7 +131,7 @@ Esquema en `prisma/schema.prisma`; migración `20261002202732_phase2_domain_mode
 
 ### Seed del blog
 
-Los artículos iniciales se leen de **`prisma/seed-content/blog/`** (código en `prisma/blog-content.ts`). Se crean **publicados en ES y EN**, con el admin (`SEED_ADMIN_EMAIL`) como autor, sus tecnologías en orden y la fecha del archivo como `publishedAt`. Como el resto del seed, es de solo creación: si el slug ES ya existe, el artículo no se toca. **Para cambiar un artículo ya sembrado, edítalo desde el admin** (o bórralo de la base y vuelve a ejecutar el seed).
+Los artículos iniciales se leen de **`prisma/seed-content/blog/`** (código en `prisma/blog-content.ts`). Se crean **publicados en ES y EN**, con como autor el usuario `SEED_ADMIN_EMAIL` si existe, si no el ADMIN activo más antiguo y, si no, el usuario más antiguo, sus tecnologías en orden y la fecha del archivo como `publishedAt`. Como el resto del seed, es de solo creación: si el slug ES ya existe, el artículo no se toca. **Para cambiar un artículo ya sembrado, edítalo desde el admin** (o bórralo de la base y vuelve a ejecutar el seed).
 
 - **Archivos:** un par por artículo, `<clave>.es.md` y `<clave>.en.md`, donde `<clave>` es el slug ES. Los archivos que no siguen ese patrón se ignoran (el seed los lista).
 - **Formato:** un bloque de *frontmatter* entre dos líneas `---` y después el cuerpo en Markdown. **Cada línea del frontmatter es `clave: <valor JSON>`**: se lee con `JSON.parse`, no es YAML, así que los textos van entre comillas dobles. Se admiten líneas en blanco, BOM y finales de línea CRLF.

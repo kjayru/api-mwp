@@ -7,6 +7,7 @@ export type PreviewErrorReason =
   | 'preview_disabled'
   | 'invalid_secret'
   | 'invalid_token'
+  | 'invalid_view'
   | 'no_slug';
 
 export function previewDisabled(): ServiceUnavailableException {
@@ -22,6 +23,14 @@ export function invalidSecret(): UnauthorizedException {
     message: 'Secreto de vista previa inválido',
     error: 'Unauthorized',
     details: { reason: 'invalid_secret' satisfies PreviewErrorReason },
+  });
+}
+
+export function invalidView(): UnauthorizedException {
+  return new UnauthorizedException({
+    message: 'Token de visualización de vista previa inválido o expirado',
+    error: 'Unauthorized',
+    details: { reason: 'invalid_view' satisfies PreviewErrorReason },
   });
 }
 

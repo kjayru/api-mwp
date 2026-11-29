@@ -4,7 +4,8 @@ import { readdir, rm } from 'node:fs/promises';
 import request from 'supertest';
 import { TEST_PUBLIC_UPLOADS_URL, TEST_UPLOADS_DIR } from './e2e-env.js';
 import { TINY_PNG } from './fixtures/images.js';
-import { accessToken, bearer } from './utils/auth.js';
+import { PrismaService } from '../src/prisma/prisma.service.js';
+import { accessToken, bearer, ensureTestUsers } from './utils/auth.js';
 import { createTestApp } from './utils/test-app.js';
 
 describe('Uploads (e2e)', () => {
@@ -15,6 +16,7 @@ describe('Uploads (e2e)', () => {
   beforeAll(async () => {
     await rm(TEST_UPLOADS_DIR, { recursive: true, force: true });
     app = await createTestApp();
+    await ensureTestUsers(app.get(PrismaService));
     editor = bearer(accessToken(app, 'EDITOR'));
   });
 

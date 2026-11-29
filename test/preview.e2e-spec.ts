@@ -3,11 +3,15 @@ import { JwtService } from '@nestjs/jwt';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { accessToken, bearer } from './utils/auth.js';
+import {
+  accessToken,
+  bearer,
+  ensureTestUsers,
+  mockUserWithUnknownRole,
+} from './utils/auth.js';
 import {
   createBlogPost,
   createCase,
-  createUser,
 } from './utils/content.js';
 import { createTestApp, truncateAll } from './utils/test-app.js';
 
@@ -32,7 +36,7 @@ describe('Draft preview (e2e, real database)', () => {
 
   beforeEach(async () => {
     await truncateAll(prisma);
-    await createUser(prisma, { id: 'user-editor', name: 'Editora' });
+    await ensureTestUsers(prisma);
   });
 
   afterAll(async () => {
@@ -67,11 +71,17 @@ describe('Draft preview (e2e, real database)', () => {
   describe('POST /api/v1/admin/preview', () => {
     it('401 without a token, 403 for a role outside ADMIN/EDITOR, 400 for a bad body', async () => {
       await http().post('/api/v1/admin/preview').send({}).expect(401);
-      await http()
-        .post('/api/v1/admin/preview')
-        .set(bearer(accessToken(app, 'VIEWER' as never)))
-        .send({ type: 'case', id: 'x', locale: 'es' })
-        .expect(403);
+      // The role comes from the database (enum without other roles): stub it.
+      const stub = mockUserWithUnknownRole(prisma, 'VIEWER');
+      try {
+        await http()
+          .post('/api/v1/admin/preview')
+          .set(bearer(accessToken(app, 'EDITOR')))
+          .send({ type: 'case', id: 'x', locale: 'es' })
+          .expect(403);
+      } finally {
+        stub.mockRestore();
+      }
       for (const body of [
         {},
         { type: 'page', id: 'x', locale: 'es' },
@@ -177,8 +187,27 @@ describe('Draft preview (e2e, real database)', () => {
         id: draft,
         locale: 'es',
         slug: 'borrador-renombrado',
+        viewToken: expect.any(String),
+        viewExpiresAt: expect.any(String),
       });
       expect(res.headers['cache-control']).toBe('no-store');
+
+      const claims = app.get(JwtService).decode(res.body.viewToken);
+      expect(claims).toMatchObject({
+        type: 'case',
+        id: draft,
+        locale: 'es',
+        aud: 'preview-view',
+      });
+      const ttl = Date.parse(res.body.viewExpiresAt) - Date.now();
+      expect(ttl).toBeGreaterThan(59 * 60_000);
+      expect(ttl).toBeLessThanOrEqual(60 * 60_000);
+      await expect(
+        app.get(JwtService).verifyAsync(res.body.viewToken, {
+          secret: SECRET,
+          audience: 'preview-view',
+        }),
+      ).resolves.toBeDefined();
     });
 
     it('401 invalid_token for garbage, expired and wrong-audience tokens; 400 without token', async () => {
@@ -220,6 +249,29 @@ describe('Draft preview (e2e, real database)', () => {
   });
 
   describe('GET /api/v1/preview/cases/:slug and /blog/:slug', () => {
+    type Scope = { type: 'case' | 'post'; id: string; locale: 'es' | 'en' };
+
+    /** Same path the front takes: admin link -> resolve -> viewToken. */
+    async function viewTokenFor(scope: Scope): Promise<string> {
+      const { body } = await link(scope).expect(200);
+      const res = await http()
+        .post('/api/v1/preview/resolve')
+        .set(SECRET_HEADER)
+        .send({ token: tokenOf(body.url) })
+        .expect(200);
+      return res.body.viewToken as string;
+    }
+    const withView = (path: string, view: string) =>
+      http().get(path).set(SECRET_HEADER).set('x-preview-view', view);
+    const signView = (claims: object, options: object = {}) =>
+      app.get(JwtService).sign(claims, {
+        secret: SECRET,
+        algorithm: 'HS256',
+        audience: 'preview-view',
+        expiresIn: 3600,
+        ...options,
+      });
+
     it('401 invalid_secret without the header', async () => {
       await seedContent();
       await http().get('/api/v1/preview/cases/borrador?locale=es').expect(401);
@@ -229,14 +281,25 @@ describe('Draft preview (e2e, real database)', () => {
         .expect(401);
     });
 
-    it('serves a draft case with the public shape; the public endpoint still hides it', async () => {
+    it('401 invalid_view without the view token, with garbage, and the secret alone is not enough', async () => {
       await seedContent();
-      await http().get('/api/v1/cases/borrador?locale=es').expect(404);
+      for (const path of [
+        '/api/v1/preview/cases/borrador?locale=es',
+        '/api/v1/preview/blog/post-borrador?locale=es',
+      ]) {
+        const missing = await http().get(path).set(SECRET_HEADER).expect(401);
+        expect(missing.body.details).toEqual({ reason: 'invalid_view' });
+        const garbage = await withView(path, 'garbage').expect(401);
+        expect(garbage.body.details).toEqual({ reason: 'invalid_view' });
+      }
+    });
 
-      const res = await http()
-        .get('/api/v1/preview/cases/borrador?locale=es')
-        .set(SECRET_HEADER)
-        .expect(200);
+    it('serves a draft case with the public shape; the public endpoint still hides it', async () => {
+      const { draft } = await seedContent();
+      await http().get('/api/v1/cases/borrador?locale=es').expect(404);
+      const view = await viewTokenFor({ type: 'case', id: draft, locale: 'es' });
+
+      const res = await withView('/api/v1/preview/cases/borrador?locale=es', view).expect(200);
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.body).toMatchObject({
         slug: 'borrador',
@@ -254,24 +317,41 @@ describe('Draft preview (e2e, real database)', () => {
       );
     });
 
-    it('serves published content too, and still points only to published neighbours', async () => {
-      await seedContent();
-      const res = await http()
-        .get('/api/v1/preview/cases/publicado?locale=es')
-        .set(SECRET_HEADER)
-        .expect(200);
+    it('serves a published case with the token of that case, pointing only to published neighbours', async () => {
+      const { published } = await seedContent();
+      const view = await viewTokenFor({ type: 'case', id: published, locale: 'es' });
+      const res = await withView('/api/v1/preview/cases/publicado?locale=es', view).expect(200);
       // The only published ES case: no next.
       expect(res.body.next).toBeNull();
       expect(res.body.alternates).toEqual({ es: 'publicado', en: 'published' });
     });
 
+    it('next and alternates of a draft never reference other drafts', async () => {
+      const { published } = await seedContent();
+      // A second published case after it and a draft ES case before it.
+      const later = await createCase(prisma, {
+        sortOrder: 3,
+        translations: {
+          ES: { title: 'Posterior', slug: 'posterior' },
+          EN: { title: 'Later', slug: 'later', status: 'DRAFT' },
+        },
+      });
+      const view = await viewTokenFor({ type: 'case', id: published, locale: 'es' });
+      const res = await withView('/api/v1/preview/cases/publicado?locale=es', view).expect(200);
+      expect(res.body.next).toMatchObject({ slug: 'posterior' });
+      expect(JSON.stringify(res.body)).not.toContain('borrador');
+
+      const viewLater = await viewTokenFor({ type: 'case', id: later, locale: 'es' });
+      const later200 = await withView('/api/v1/preview/cases/posterior?locale=es', viewLater).expect(200);
+      // EN of that case is a draft: it is not an alternate.
+      expect(later200.body.alternates).toEqual({ es: 'posterior', en: null });
+    });
+
     it('serves a draft post with the public shape', async () => {
-      await seedContent();
+      const { post } = await seedContent();
       await http().get('/api/v1/blog/post-borrador?locale=es').expect(404);
-      const res = await http()
-        .get('/api/v1/preview/blog/post-borrador?locale=es')
-        .set(SECRET_HEADER)
-        .expect(200);
+      const view = await viewTokenFor({ type: 'post', id: post, locale: 'es' });
+      const res = await withView('/api/v1/preview/blog/post-borrador?locale=es', view).expect(200);
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.body).toMatchObject({
         slug: 'post-borrador',
@@ -283,17 +363,77 @@ describe('Draft preview (e2e, real database)', () => {
       expect(res.body.content).toContain('Cuerpo del artículo');
     });
 
-    it('404 for an unknown slug, a slug of the other locale, and deleted entities', async () => {
+    it('404 for another draft of the same type, without saying whether it exists', async () => {
+      const { draft } = await seedContent();
+      await createCase(prisma, {
+        sortOrder: 5,
+        translations: { ES: { title: 'Otro borrador', slug: 'otro-borrador', status: 'DRAFT' } },
+      });
+      const view = await viewTokenFor({ type: 'case', id: draft, locale: 'es' });
+      const other = await withView('/api/v1/preview/cases/otro-borrador?locale=es', view).expect(404);
+      const unknown = await withView('/api/v1/preview/cases/no-existe-nada?locale=es', view).expect(404);
+      expect(other.body.message).toBe(unknown.body.message);
+      // Also a published case other than the token's.
+      await withView('/api/v1/preview/cases/publicado?locale=es', view).expect(404);
+    });
+
+    it('404 for the right slug asked in the other locale', async () => {
+      const { draft } = await seedContent();
+      const view = await viewTokenFor({ type: 'case', id: draft, locale: 'es' });
+      // Token is ES: the EN slug of the same case is out of scope too.
+      await withView('/api/v1/preview/cases/draft?locale=en', view).expect(404);
+      await withView('/api/v1/preview/cases/borrador?locale=en', view).expect(404);
+    });
+
+    it('404 when the token is for the other type', async () => {
       const { draft, post } = await seedContent();
-      const get = (path: string) => http().get(path).set(SECRET_HEADER);
-      await get('/api/v1/preview/cases/nope?locale=es').expect(404);
-      await get('/api/v1/preview/cases/borrador?locale=en').expect(404);
-      await get('/api/v1/preview/blog/nope?locale=es').expect(404);
+      const caseView = await viewTokenFor({ type: 'case', id: draft, locale: 'es' });
+      const postView = await viewTokenFor({ type: 'post', id: post, locale: 'es' });
+      await withView('/api/v1/preview/blog/post-borrador?locale=es', caseView).expect(404);
+      await withView('/api/v1/preview/cases/borrador?locale=es', postView).expect(404);
+    });
+
+    it('401 invalid_view for an expired view token', async () => {
+      const { draft } = await seedContent();
+      const expired = signView({ type: 'case', id: draft, locale: 'es' }, { expiresIn: -10 });
+      const res = await withView('/api/v1/preview/cases/borrador?locale=es', expired).expect(401);
+      expect(res.body.details).toEqual({ reason: 'invalid_view' });
+    });
+
+    it('audiences are not interchangeable between preview and view tokens', async () => {
+      const { draft } = await seedContent();
+      const claims = { type: 'case', id: draft, locale: 'es' };
+      // A preview token (what the admin link carries) is not a view token.
+      const { body } = await link(claims).expect(200);
+      const asView = await withView('/api/v1/preview/cases/borrador?locale=es', tokenOf(body.url)).expect(401);
+      expect(asView.body.details).toEqual({ reason: 'invalid_view' });
+      // A view token is not accepted by resolve.
+      const asPreview = await http()
+        .post('/api/v1/preview/resolve')
+        .set(SECRET_HEADER)
+        .send({ token: signView(claims) })
+        .expect(401);
+      expect(asPreview.body.details).toEqual({ reason: 'invalid_token' });
+      // A token signed with another secret, even with the right audience.
+      const forged = signView(claims, { secret: 'z'.repeat(40) });
+      await withView('/api/v1/preview/cases/borrador?locale=es', forged).expect(401);
+    });
+
+    it('404 for an unknown slug and for deleted entities; the secret is still required', async () => {
+      const { draft, post } = await seedContent();
+      const caseView = await viewTokenFor({ type: 'case', id: draft, locale: 'es' });
+      const postView = await viewTokenFor({ type: 'post', id: post, locale: 'es' });
+      await withView('/api/v1/preview/cases/nope?locale=es', caseView).expect(404);
+      await withView('/api/v1/preview/blog/nope?locale=es', postView).expect(404);
+      await http()
+        .get('/api/v1/preview/cases/borrador?locale=es')
+        .set('x-preview-view', caseView)
+        .expect(401);
 
       await prisma.case.update({ where: { id: draft }, data: { deletedAt: new Date() } });
       await prisma.blogPost.update({ where: { id: post }, data: { deletedAt: new Date() } });
-      await get('/api/v1/preview/cases/borrador?locale=es').expect(404);
-      await get('/api/v1/preview/blog/post-borrador?locale=es').expect(404);
+      await withView('/api/v1/preview/cases/borrador?locale=es', caseView).expect(404);
+      await withView('/api/v1/preview/blog/post-borrador?locale=es', postView).expect(404);
     });
 
     it('400 for a missing locale or unknown parameters', async () => {

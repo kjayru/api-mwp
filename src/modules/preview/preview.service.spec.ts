@@ -114,11 +114,39 @@ describe('PreviewService', () => {
     const { url } = await service.createLink({ type: 'case', id: 'c1', locale: 'es' });
 
     prisma.case.findFirst.mockResolvedValue({ translations: [{ slug: 'contaflow-nuevo' }] });
-    await expect(service.resolve(tokenOf(url))).resolves.toEqual({
+    const resolved = await service.resolve(tokenOf(url));
+    expect(resolved).toEqual({
       type: 'case',
       id: 'c1',
       locale: 'es',
       slug: 'contaflow-nuevo',
+      viewToken: expect.any(String),
+      viewExpiresAt: '2026-11-27T18:00:00.000Z',
+    });
+    const decoded = new JwtService({}).decode(resolved.viewToken);
+    expect(decoded).toMatchObject({
+      type: 'case',
+      id: 'c1',
+      locale: 'es',
+      aud: 'preview-view',
+      exp: Date.parse('2026-11-27T18:00:00Z') / 1000,
+    });
+  });
+
+  it('a view token is not a preview token, and a preview token is not a view token', async () => {
+    const { service, prisma } = setup();
+    prisma.case.findFirst.mockResolvedValue({ translations: [{ slug: 's' }] });
+    const { url } = await service.createLink({ type: 'case', id: 'c1', locale: 'es' });
+    const { viewToken } = await service.resolve(tokenOf(url));
+
+    await expect(service.resolve(viewToken)).rejects.toMatchObject({
+      response: { details: { reason: 'invalid_token' } },
+    });
+    await expect(service.caseBySlug('es', 's', tokenOf(url))).rejects.toMatchObject({
+      response: { details: { reason: 'invalid_view' } },
+    });
+    await expect(service.caseBySlug('es', 's', undefined)).rejects.toMatchObject({
+      response: { details: { reason: 'invalid_view' } },
     });
   });
 
@@ -162,9 +190,21 @@ describe('PreviewService', () => {
   });
 
   it('reads drafts through the public builders with includeDrafts', async () => {
-    const { service, cases, blog } = setup();
-    await service.caseBySlug('es', 'a');
-    await service.postBySlug('en', 'b');
+    const { service, prisma, cases, blog } = setup();
+    prisma.case.findFirst.mockResolvedValue({ translations: [{ slug: 'a' }] });
+    prisma.blogPost.findFirst.mockResolvedValue({ translations: [{ slug: 'b' }] });
+    const caseView = (
+      await service.resolve(
+        tokenOf((await service.createLink({ type: 'case', id: 'c1', locale: 'es' })).url),
+      )
+    ).viewToken;
+    const postView = (
+      await service.resolve(
+        tokenOf((await service.createLink({ type: 'post', id: 'p1', locale: 'en' })).url),
+      )
+    ).viewToken;
+    await service.caseBySlug('es', 'a', caseView);
+    await service.postBySlug('en', 'b', postView);
     expect(cases.findBySlug).toHaveBeenCalledWith('es', 'a', { includeDrafts: true });
     expect(blog.findBySlug).toHaveBeenCalledWith('en', 'b', { includeDrafts: true });
   });

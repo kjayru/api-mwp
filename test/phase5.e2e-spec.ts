@@ -14,7 +14,7 @@ import {
   type NotificationOptions,
 } from '../src/modules/notifications/notifications.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { accessToken, bearer } from './utils/auth.js';
+import { accessToken, bearer, ensureTestUsers } from './utils/auth.js';
 import { createBlogPost, createCase } from './utils/content.js';
 import {
   createTestApp,
@@ -123,6 +123,7 @@ describe('Phase 5 (e2e): leads, visits, settings, users and search', () => {
 
   beforeEach(async () => {
     await truncateAll(prisma);
+    await ensureTestUsers(prisma);
     resetThrottler(app);
     mail.sent = [];
     await prisma.siteSettings.create({ data: { id: 'default', ...SETTINGS } });
@@ -634,6 +635,8 @@ describe('Phase 5 (e2e): leads, visits, settings, users and search', () => {
     });
 
     async function seedUsers() {
+      // The list below must hold only these two users.
+      await prisma.user.deleteMany();
       const boss = await prisma.user.create({
         data: {
           email: 'boss@miwebprofesional.com',
@@ -707,7 +710,7 @@ describe('Phase 5 (e2e): leads, visits, settings, users and search', () => {
         .expect(400);
     });
 
-    it('422 self_change and last_admin', async () => {
+    it('422 self_change; a deactivated admin loses access at once',async () => {
       const { boss, ed, asBoss } = await seedUsers();
 
       const self = await http()
@@ -725,6 +728,12 @@ describe('Phase 5 (e2e): leads, visits, settings, users and search', () => {
         .send({ name: 'Jefe' })
         .expect(200);
 
+      await http()
+        .patch('/api/v1/admin/users/nope')
+        .set(asBoss)
+        .send({ name: 'X Y' })
+        .expect(404);
+
       // Ed (now an ADMIN) tries to demote the only other active admin after Boss is gone.
       await http()
         .patch(`/api/v1/admin/users/${ed.id}`)
@@ -737,15 +746,19 @@ describe('Phase 5 (e2e): leads, visits, settings, users and search', () => {
         .set(asEdAdmin)
         .send({ isActive: false })
         .expect(200);
-      const last = await http()
+      // Boss was deactivated, so his still-valid token stops working at once.
+      // last_admin is no longer reachable over HTTP with a stale token: the
+      // caller is always another active admin (unit-tested in
+      // admin-users.service.spec.ts).
+      await http()
         .patch(`/api/v1/admin/users/${ed.id}`)
         .set(asBoss)
         .send({ role: 'EDITOR' })
-        .expect(422);
-      expect(last.body.details).toEqual({ reason: 'last_admin' });
+        .expect(401);
+      // Still 404 for an unknown id, now asked by the remaining active admin.
       await http()
         .patch('/api/v1/admin/users/nope')
-        .set(asBoss)
+        .set(asEdAdmin)
         .send({ name: 'X Y' })
         .expect(404);
     });

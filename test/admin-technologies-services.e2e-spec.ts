@@ -1,7 +1,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { accessToken, bearer } from './utils/auth.js';
+import { accessToken, bearer, ensureTestUsers } from './utils/auth.js';
 import {
   createCase,
   createService,
@@ -23,6 +23,7 @@ describe('Admin technologies and services (e2e, real database)', () => {
 
   beforeEach(async () => {
     await truncateAll(prisma);
+    await ensureTestUsers(prisma);
   });
 
   afterAll(async () => {

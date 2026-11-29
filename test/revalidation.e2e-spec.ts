@@ -8,7 +8,7 @@ import {
   type RevalidationOptions,
 } from '../src/common/revalidation/revalidation.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { accessToken, bearer } from './utils/auth.js';
+import { accessToken, bearer, ensureTestUsers } from './utils/auth.js';
 import {
   createBlogPost,
   createCase,
@@ -87,6 +87,7 @@ describe('Front revalidation webhook (e2e)', () => {
 
   beforeEach(async () => {
     await truncateAll(prisma);
+    await ensureTestUsers(prisma);
     hits = [];
     waiters = [];
     status = 200;
