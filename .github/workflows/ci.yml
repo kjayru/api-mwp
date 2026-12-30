@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      # Same image and credentials as docker-compose.yml. The e2e suite has the
+      # URL hardcoded in test/e2e-env.ts (localhost:5433, database mwp_test);
+      # test/global-setup.ts creates mwp_test and runs `prisma migrate deploy`.
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: mwp
+          POSTGRES_PASSWORD: mwp
+          POSTGRES_DB: mwp
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U mwp -d mwp"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # FAKE values only: no real secrets, and every external provider key
+    # (Anthropic, Voyage, Google, Brevo, SMTP, reCAPTCHA) is left unset so
+    # nothing can reach those APIs. There is no .env file in CI.
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://mwp:mwp@localhost:5433/mwp?schema=public
+      JWT_SECRET: ci-fake-jwt-secret-ci-fake-jwt-secret-0123456789
+      PREVIEW_SECRET: ci-fake-preview-secret-ci-fake-preview-0123
+      FRONT_URL: https://front.example.test
+      ADMIN_URL: http://localhost:3002
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      # postinstall runs `prisma generate` (needs DATABASE_URL, set above).
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run test:cov
+      - run: npm run test:e2e
+
+      - name: Upload coverage summary
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 7
