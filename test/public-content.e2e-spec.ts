@@ -177,6 +177,7 @@ describe('Public content (e2e, real database)', () => {
           { name: 'React', slug: 'react' },
           { name: 'NestJS', slug: 'nestjs' },
         ],
+        result: null,
       });
       // The list never exposes ids or the client.
       expect(JSON.stringify(res.body)).not.toMatch(/"id"|Secreto|client/);

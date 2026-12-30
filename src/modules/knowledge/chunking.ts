@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import type { CaseType, Locale } from '../../generated/prisma/enums.js';
 import { storedBlocks } from '../cases/case-blocks.js';
+import { publicResult, publicTestimonial } from '../cases/case-proof.js';
 
 /** Rough token estimate for ES/EN text (about 4 characters per token). */
 export function estimateTokens(text: string): number {
@@ -47,6 +48,11 @@ export interface CaseSource {
   summary: string;
   industry: string | null;
   blocks: unknown;
+  resultValue?: string | null;
+  resultLabel?: string | null;
+  testimonialQuote?: string | null;
+  testimonialAuthor?: string | null;
+  testimonialRole?: string | null;
 }
 
 export interface FaqSource {
@@ -74,6 +80,8 @@ const LABELS = {
     technologies: 'Tecnologías',
     summary: 'Resumen',
     results: 'Resultados',
+    keyResult: 'Resultado destacado',
+    testimonial: 'Testimonio',
     faq: 'Pregunta frecuente',
     anonymousClient: 'el cliente',
   },
@@ -86,6 +94,8 @@ const LABELS = {
     technologies: 'Technologies',
     summary: 'Summary',
     results: 'Results',
+    keyResult: 'Key result',
+    testimonial: 'Testimonial',
     faq: 'Frequently asked question',
     anonymousClient: 'the client',
   },
@@ -201,8 +211,9 @@ function draft(
 
 /**
  * Chunks of one published case translation: header (title, tagline, type,
- * industry, year, client unless anonymised, technologies), summary, text
- * blocks and metrics. Gallery blocks carry no text and are skipped.
+ * industry, year, client unless anonymised, technologies), summary, key
+ * result, text blocks, metrics and testimonial. Gallery blocks carry no text
+ * and are skipped.
  */
 export function chunkCase(source: CaseSource): ChunkDraft[] {
   const { locale } = source;
@@ -233,6 +244,13 @@ export function chunkCase(source: CaseSource): ChunkDraft[] {
   if (source.summary.trim()) {
     sections.push(`${labels.summary}: ${source.summary.trim()}`);
   }
+  const result = publicResult({
+    resultValue: source.resultValue ?? null,
+    resultLabel: source.resultLabel ?? null,
+  });
+  if (result) {
+    sections.push(`${labels.keyResult}: ${result.value} ${result.label}`);
+  }
   for (const block of storedBlocks(source.blocks)) {
     if (block.type === 'text') {
       const title = block.title?.trim();
@@ -249,6 +267,18 @@ export function chunkCase(source: CaseSource): ChunkDraft[] {
         [`## ${title}`, ...items.map((item) => `- ${item.value.trim()} ${item.label.trim()}`)].join('\n'),
       );
     }
+  }
+
+  const testimonial = publicTestimonial({
+    testimonialQuote: source.testimonialQuote ?? null,
+    testimonialAuthor: source.testimonialAuthor ?? null,
+    testimonialRole: source.testimonialRole ?? null,
+  });
+  if (testimonial) {
+    const by = [testimonial.author, testimonial.role].filter(Boolean);
+    sections.push(
+      `## ${labels.testimonial}\n"${testimonial.quote}"\n— ${by.join(', ')}`,
+    );
   }
 
   const technologies = [

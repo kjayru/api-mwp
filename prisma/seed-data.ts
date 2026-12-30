@@ -1,6 +1,7 @@
 // Development / QA seed content. The real content will be managed from admin-mwp;
-// until then these are SAMPLE texts and figures (the metrics are illustrative, not
-// client results). Only CorteMaestro's challenge and solution come from the mockup.
+// until then these are SAMPLE texts. The cases carry no figures: the studio does
+// not publish unverified ones (SLA Manager, a test case, keeps its sample
+// metrics). Only CorteMaestro's challenge and solution come from the mockup.
 import type {
   CaseType,
   Locale,
@@ -190,12 +191,12 @@ export interface CaseSeed {
 
 type Metric = { value: string; label: string };
 
-/** Challenge, solution and three sample metrics. */
+/** Challenge and solution, plus a metrics block when figures are given. */
 function blocks(
   locale: Locale,
   challenge: string,
   solution: string,
-  metrics: Metric[],
+  metrics?: Metric[],
 ): CaseBlock[] {
   const es = locale === 'ES';
   return [
@@ -205,7 +206,7 @@ function blocks(
       title: es ? 'La solución' : 'The solution',
       body: solution,
     },
-    { type: 'metrics', items: metrics },
+    ...(metrics ? [{ type: 'metrics' as const, items: metrics }] : []),
   ];
 }
 
@@ -233,11 +234,6 @@ export const cases: CaseSeed[] = [
           'ES',
           'Los estudios contables gestionaban las obligaciones de decenas de clientes en hojas de cálculo y correos, con riesgo de vencimientos olvidados en cada cierre de mes.',
           'Una plataforma multi-empresa que centraliza documentos fiscales, calendario de obligaciones y un checklist de cierre por periodo, con un asistente que responde sobre el estado de cada cliente.',
-          [
-            { value: '40%', label: 'menos tiempo en el cierre mensual' },
-            { value: '120+', label: 'empresas gestionadas por estudio' },
-            { value: '0', label: 'vencimientos olvidados en el piloto' },
-          ],
         ),
         seoTitle: seo('ContaFlow IA', 'ES'),
         seoDescription:
@@ -254,11 +250,6 @@ export const cases: CaseSeed[] = [
           'EN',
           "Accounting firms tracked dozens of clients' obligations in spreadsheets and emails, risking missed deadlines at every month-end close.",
           'A multi-company platform that centralizes tax documents, an obligations calendar and a per-period closing checklist, with an assistant that answers questions about each client.',
-          [
-            { value: '40%', label: 'less time on the monthly close' },
-            { value: '120+', label: 'companies managed per firm' },
-            { value: '0', label: 'missed deadlines during the pilot' },
-          ],
         ),
         seoTitle: seo('ContaFlow IA', 'EN'),
         seoDescription:
@@ -267,7 +258,7 @@ export const cases: CaseSeed[] = [
     },
   },
   {
-    // Challenge and solution from caso.html; the metrics are sample values.
+    // Challenge and solution from caso.html.
     type: 'TOOL',
     client: 'Producto propio',
     anonymizeClient: false,
@@ -292,14 +283,6 @@ export const cases: CaseSeed[] = [
             title: 'La solución',
             body: 'Una herramienta donde se ingresa el diseño del mueble (medidas y espesor del tablero) y devuelve la lista de piezas y el plano de corte listo para el taller.',
           },
-          {
-            type: 'metrics',
-            items: [
-              { value: '18%', label: 'menos desperdicio de tablero' },
-              { value: '5 min', label: 'por despiece de un mueble' },
-              { value: '30', label: 'talleres usando la herramienta' },
-            ],
-          },
         ],
         seoTitle: seo('CorteMaestro', 'ES'),
         seoDescription:
@@ -322,14 +305,6 @@ export const cases: CaseSeed[] = [
             type: 'text',
             title: 'The solution',
             body: 'A tool where you enter the furniture design (measurements and board thickness) and get the parts list and a cutting plan ready for the workshop.',
-          },
-          {
-            type: 'metrics',
-            items: [
-              { value: '18%', label: 'less board waste' },
-              { value: '5 min', label: 'per furniture cutting list' },
-              { value: '30', label: 'workshops using the tool' },
-            ],
           },
         ],
         seoTitle: seo('CorteMaestro', 'EN'),
@@ -356,11 +331,6 @@ export const cases: CaseSeed[] = [
           'ES',
           'Las ventas, las reservas de talleres y los pedidos corporativos llegaban por redes sociales y se coordinaban a mano.',
           'Un ecommerce con catálogo, pasarela de pagos local, calendario de talleres con cupos y un flujo de cotización para empresas.',
-          [
-            { value: '3x', label: 'pedidos online frente al canal anterior' },
-            { value: '85%', label: 'de talleres reservados sin intervención' },
-            { value: '24/7', label: 'tienda disponible' },
-          ],
         ),
         seoTitle: seo('Ramos de Girasoles', 'ES'),
         seoDescription:
@@ -377,11 +347,6 @@ export const cases: CaseSeed[] = [
           'EN',
           'Sales, workshop bookings and corporate orders came in through social media and were coordinated by hand.',
           'An ecommerce site with catalogue, local payment gateway, a workshop calendar with seat limits and a quote flow for companies.',
-          [
-            { value: '3x', label: 'online orders vs the previous channel' },
-            { value: '85%', label: 'of workshops booked with no manual work' },
-            { value: '24/7', label: 'store availability' },
-          ],
         ),
         seoTitle: seo('Ramos de Girasoles', 'EN'),
         seoDescription:
@@ -407,11 +372,6 @@ export const cases: CaseSeed[] = [
           'ES',
           'La agrupación dependía de redes sociales para anunciar conciertos y no tenía un lugar propio para su discografía y prensa.',
           'Un sitio bilingüe con CMS para que la banda publique fechas, noticias, discos y material de prensa sin ayuda técnica.',
-          [
-            { value: '2', label: 'idiomas gestionados desde el panel' },
-            { value: '95', label: 'puntos de rendimiento en Lighthouse' },
-            { value: '100%', label: 'del contenido editado por la banda' },
-          ],
         ),
         seoTitle: seo('8 Reyes', 'ES'),
         seoDescription:
@@ -428,11 +388,6 @@ export const cases: CaseSeed[] = [
           'EN',
           'The group relied on social media to announce concerts and had no place of its own for its discography and press.',
           'A bilingual site with a CMS so the band can publish dates, news, albums and press material without technical help.',
-          [
-            { value: '2', label: 'languages managed from the panel' },
-            { value: '95', label: 'Lighthouse performance score' },
-            { value: '100%', label: 'of content edited by the band' },
-          ],
         ),
         seoTitle: seo('8 Reyes', 'EN'),
         seoDescription:

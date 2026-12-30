@@ -12,6 +12,10 @@ export const MEETING_DURATION_MIN = 15;
 export const MEETING_DURATION_MAX = 120;
 export const MEETING_DURATION_STEP = 15;
 export const SOCIAL_LINK_MAX_LENGTH = 300;
+export const LEGAL_NAME_MIN_LENGTH = 2;
+export const LEGAL_NAME_MAX_LENGTH = 120;
+/** Peruvian RUC. */
+export const TAX_ID_PATTERN = /^\d{11}$/;
 export const SOCIAL_NETWORKS = ['linkedin', 'github', 'instagram'] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
 export type SocialLinks = Record<SocialNetwork, string | null>;

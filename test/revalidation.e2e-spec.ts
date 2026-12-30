@@ -287,6 +287,8 @@ describe('Front revalidation webhook (e2e)', () => {
         businessHours: { mon: [], tue: [], wed: [], thu: [], fri: [], sat: [], sun: [] },
         timezone: 'America/Lima',
         meetingDurationMinutes: 30,
+        legalName: null,
+        taxId: null,
       })
       .expect(200);
 

@@ -16,6 +16,8 @@ export interface PublicCaseListItem {
   year: number | null;
   coverImageUrl: string | null;
   technologies: TechnologyChip[];
+  /** Headline figure of the case; null when not written. */
+  result: { value: string; label: string } | null;
 }
 
 export interface PublicTextBlock {
@@ -48,6 +50,8 @@ export type PublicCaseBlock =
 export interface PublicCaseDetail extends PublicCaseListItem {
   /** null when the case is anonymised (or has no client). */
   client: string | null;
+  demoUrl: string | null;
+  testimonial: { quote: string; author: string; role: string | null } | null;
   blocks: PublicCaseBlock[];
   seoTitle: string | null;
   seoDescription: string | null;

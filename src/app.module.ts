@@ -17,6 +17,7 @@ import { SearchModule } from './modules/search/search.module.js';
 import { ServicesModule } from './modules/services/services.module.js';
 import { SettingsModule } from './modules/settings/settings.module.js';
 import { StatsModule } from './modules/stats/stats.module.js';
+import { TeamModule } from './modules/team/team.module.js';
 import { TechnologiesModule } from './modules/technologies/technologies.module.js';
 import { UploadsModule } from './modules/uploads/uploads.module.js';
 import { UsersModule } from './modules/users/users.module.js';
@@ -53,6 +54,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
     SearchModule,
     // Phase 6: draft preview.
     PreviewModule,
+    TeamModule,
     // Distributed tracing, logs and metrics: https://observe.nestjs.com
     ...(observeEnabled
       ? [

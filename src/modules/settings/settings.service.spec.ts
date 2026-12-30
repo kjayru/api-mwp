@@ -54,6 +54,8 @@ const valid = {
   },
   timezone: 'America/Lima',
   meetingDurationMinutes: 45,
+  legalName: '  Mi Web Profesional S.A.C. ',
+  taxId: '20-12345678 9',
 };
 
 describe('UpdateSiteSettingsDto (PUT /admin/settings validation)', () => {
@@ -209,6 +211,31 @@ describe('UpdateSiteSettingsDto (PUT /admin/settings validation)', () => {
     ]);
   });
 
+  it('legalName: null, "" (as null) or 2-120 characters, trimmed', async () => {
+    const of = async (legalName: unknown) =>
+      (await validate({ ...valid, legalName })).legalName;
+    expect(await of(valid.legalName)).toBe('Mi Web Profesional S.A.C.');
+    expect(await of(null)).toBeNull();
+    expect(await of('  ')).toBeNull();
+    for (const legalName of ['a', 'a'.repeat(121), 5, undefined]) {
+      expect(await errorsOf({ ...valid, legalName })).not.toHaveLength(0);
+    }
+  });
+
+  it('taxId: null, "" (as null) or 11 digits once spaces and dashes are removed', async () => {
+    const of = async (taxId: unknown) =>
+      (await validate({ ...valid, taxId })).taxId;
+    expect(await of('20-12345678 9')).toBe('20123456789');
+    expect(await of(null)).toBeNull();
+    expect(await of('')).toBeNull();
+    for (const taxId of ['2012345678', '201234567890', '2012345678a']) {
+      expect(await errorsOf({ ...valid, taxId })).toContain(
+        'taxId debe ser null o un RUC de 11 dígitos',
+      );
+    }
+    expect(await errorsOf({ ...valid, taxId: undefined })).not.toHaveLength(0);
+  });
+
   it('rejects unknown properties such as updatedAt', async () => {
     expect(await errorsOf({ ...valid, updatedAt: '2026-11-25' })).toEqual([
       'property updatedAt should not exist',
@@ -296,7 +323,9 @@ describe('SettingsService', () => {
     expect(Object.keys(view).sort()).toEqual([
       'businessHours',
       'contactEmail',
+      'legalName',
       'socialLinks',
+      'taxId',
       'timezone',
       'whatsapp',
     ]);

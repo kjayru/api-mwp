@@ -22,6 +22,7 @@ This is the contract for **front-mwp** (public site) and **admin-mwp** (admin pa
 10. [Assistant](#10-assistant): `POST /assistant/chat` (SSE), knowledge base, FAQs, conversations, settings and dashboard
 11. [Leads, contact form, visits, settings, users and search](#11-leads-contact-form-visits-settings-users-and-search-phase-5) (Phase 5)
 12. [Draft preview, FAQ order and assistant usage](#12-draft-preview-faq-order-and-assistant-usage-phase-6) (Phase 6)
+14. [Trust content: case proof, legal identity and team](#14-trust-content-case-proof-legal-identity-and-team-improvement-plan-phase-1)
 13. [Daily limits, assistant budget and permanent erase](#13-daily-limits-assistant-budget-and-permanent-erase-phase-7) (Phase 7)
 
 ---
@@ -635,7 +636,8 @@ x-revalidate-secret: ${REVALIDATE_SECRET}
 | `stats` | `GET /stats` |
 | `blog` | `GET /blog` (every page) **and** every `GET /blog/:slug`, because the detail embeds `previous`/`next` and chips that depend on other posts and on technologies |
 | `post:<slug>` | `GET /blog/<slug>` (the same tag in both locales; ES and EN slugs may differ) |
-| `settings` | `GET /settings` (contact data, social links, business hours and time zone of the site; section 11.5) |
+| `settings` | `GET /settings` (contact data, social links, business hours, time zone and legal identity of the site; sections 11.5 and 14.2) |
+| `team` | `GET /team` (section 14.3) |
 
 ### Tags sent per mutation
 
@@ -651,6 +653,7 @@ x-revalidate-secret: ${REVALIDATE_SECRET}
 | `PATCH /admin/blog/:id` (any field: text, slug, cover, technologies), publish, unpublish, `DELETE` | `blog` and `post:<slug>` for **every** slug of the post (both locales, any status). On a slug change, both the old and the new slug are sent |
 | `POST /admin/blog` | none (a new post is a draft) |
 | `PUT /admin/settings` | `settings` |
+| `POST`, `PATCH`, `DELETE /admin/team`, `PUT /admin/team/order` | `team` |
 
 ### Environment
 
@@ -1570,9 +1573,13 @@ The query and hash are removed, trailing `/` is dropped (except for `/es` and `/
   "whatsapp": "51987654321",
   "socialLinks": { "linkedin": "https://…", "github": null, "instagram": null },
   "businessHours": { "mon": [{ "start": "08:00", "end": "19:00" }], "sun": [] },
-  "timezone": "America/Lima"
+  "timezone": "America/Lima",
+  "legalName": "Mi Web Profesional S.A.C.",
+  "taxId": "20123456789"
 }
 ```
+
+`legalName` and `taxId` may be `null` (section 14.2).
 
 `businessHours` has the same shape as in the admin (the seven keys `mon` to `sun`, in that order; `[]` = closed) and `timezone` is the zone those hours are in, so /contacto can show the real hours. Front fetch tag: `settings`.
 
@@ -1586,6 +1593,8 @@ The query and hash are removed, trailing `/` is dropped (except for `/es` and `/
   "socialLinks": { "linkedin": "https://…", "github": null, "instagram": null },
   "businessHours": { "mon": [{ "start": "08:00", "end": "19:00" }], "sun": [] },
   "timezone": "America/Lima",
+  "legalName": "Mi Web Profesional S.A.C.",
+  "taxId": "20123456789",
   "meetingDurationMinutes": 30,
   "updatedAt": "…"
 }
@@ -1868,3 +1877,66 @@ The API log only has ids and counts (`Lead <id> permanently erased by <user id>:
 | GET | `/admin/leads?deleted=true` | ADMIN | 200 `{ data, meta }`; 403 for EDITOR |
 | GET | `/admin/leads/:id?deleted=true` | ADMIN | 200; 403 for EDITOR |
 | DELETE | `/admin/leads/:id/permanent` | ADMIN | 200 counts and `calendarEventIds`; 400 `confirm_mismatch`, 403, 404 |
+
+---
+
+## 14. Trust content: case proof, legal identity and team (improvement plan, phase 1)
+
+Every new field is optional. Empty values are stored as `null`, and the public site hides the related block when a value is `null`.
+
+### 14.1 Cases
+
+New fields.
+
+| Where | Field | Rules |
+|---|---|---|
+| `Case` | `demoUrl` | `null` or an `https://` URL of up to 300 characters |
+| `CaseTranslation` | `resultValue` | `null` or 1–24 characters (e.g. `3x`, `-18 %`) |
+| `CaseTranslation` | `resultLabel` | `null` or 1–80 characters (e.g. `pedidos online`) |
+| `CaseTranslation` | `testimonialQuote` | `null` or 1–600 characters |
+| `CaseTranslation` | `testimonialAuthor` | `null` or 1–80 characters |
+| `CaseTranslation` | `testimonialRole` | `null` or 1–80 characters |
+
+- `""` is stored as `null`.
+- `resultValue` and `resultLabel` go together: sending only one is a **400** (`details.fields` names the missing one).
+- `testimonialAuthor` and `testimonialRole` need `testimonialQuote`; a quote needs an author.
+- Both pair rules apply to the **resulting** translation (stored values plus the patch), so a PATCH may send one field of a pair that is already complete. Clearing only one of them is a 400. They are checked only when the request carries one of the five fields.
+- Every 400 about these fields carries `details.fields` with paths such as `demoUrl`, `translations.ES.resultValue` or `translations.EN.testimonialAuthor`, and a Spanish message that starts with that same path. The other validation errors of `POST` and `PATCH /admin/cases` carry `details.fields` too (paths of up to three levels).
+- **Admin:** `GET /admin/cases/:id` returns `demoUrl` at the top level and the five translation fields inside each `translations.<LOCALE>`. `POST` and `PATCH /admin/cases` accept them in the same places. Publication rules do not change: none of these is required to publish.
+- **Public list** `GET /cases`: each item adds `result: { value, label } | null`.
+- **Public detail** `GET /cases/:slug` (and the preview detail): adds `demoUrl`, `result: { value, label } | null` and `testimonial: { quote, author, role } | null` (`role` may be `null`).
+- The knowledge base text of a case includes the result and the testimonial when present, so the assistant can cite them. A change marks the case for reindexing like any other content change.
+
+### 14.2 Site settings: legal identity
+
+`SiteSettings` adds `legalName` (`null` or 2–120 characters) and `taxId` (`null` or exactly 11 digits: the Peruvian RUC; spaces and dashes are stripped before checking).
+
+- `GET /admin/settings` and `PUT /admin/settings` carry both (required keys on PUT, like `whatsapp`; `""` is `null`).
+- Errors are 400 with `details.fields` (`legalName`, `taxId`) and a message that starts with the field name.
+- The public `GET /settings` returns both.
+
+### 14.3 Team
+
+`TeamMember`: `id`, `name` (2–80), `photoUrl` (`null` or a URL returned by `POST /admin/uploads`), `linkedinUrl` (`null` or `https://`, ≤ 300), `sortOrder`, `isPublished`, and per locale (`ES`, `EN`) `role` (1–80) and `bio` (`null` or ≤ 1200 characters, plain text with line breaks).
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/team?locale=es\|en` | public | `{ data: [{ id, name, photoUrl, linkedinUrl, role, bio }] }`, published members that have a `role` in that locale, by `sortOrder`. Front fetch tag: `team` |
+| GET | `/admin/team` | ADMIN, EDITOR | `{ data }` with both locales under `translations` |
+| POST | `/admin/team` | ADMIN | 201 |
+| PATCH | `/admin/team/:id` | ADMIN | 200 |
+| DELETE | `/admin/team/:id` | ADMIN | 204 (hard delete; the photo file is kept) |
+| PUT | `/admin/team/order` | ADMIN | `{ ids }`, same rules as the other order endpoints; 204 |
+
+Every mutation sends the front revalidation tag `team`.
+
+- **Body** of `POST`: `{ name, photoUrl?, linkedinUrl?, isPublished?, translations: { ES?: { role, bio? }, EN?: { role, bio? } } }`. A `role` in at least one locale is required (400 otherwise). `isPublished` defaults to `false` and the member goes last.
+- **Body** of `PATCH`: any subset of the same fields plus `sortOrder`. `translations.<L>` is partial; creating a missing locale requires `role`; `translations.<L>: null` removes that locale, but the last remaining one cannot be removed (400).
+- **Admin shape** (returned by GET, POST and PATCH): `{ id, name, photoUrl, linkedinUrl, sortOrder, isPublished, translations: { ES: { role, bio } | null, EN: { role, bio } | null }, createdAt, updatedAt }`. Both locale keys are always present.
+- `""` in `photoUrl`, `linkedinUrl` and `bio` is stored as `null`. `photoUrl` must start with the API's `PUBLIC_UPLOADS_URL` (the stored value is always accepted back).
+- Unknown id: **404** `"Miembro del equipo no encontrado"`.
+- Errors are 400 with `details.fields` (`name`, `photoUrl`, `linkedinUrl`, `translations`, `translations.ES.role`, ...) and a Spanish message that starts with that same path.
+
+### 14.4 Public stats
+
+`GET /stats` keeps its shape for compatibility, but the site no longer shows `projects` or `industries`. No change in this endpoint.

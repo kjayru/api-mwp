@@ -38,6 +38,11 @@ export interface AdminCaseTranslation {
   blocks: CaseBlock[];
   seoTitle: string | null;
   seoDescription: string | null;
+  resultValue: string | null;
+  resultLabel: string | null;
+  testimonialQuote: string | null;
+  testimonialAuthor: string | null;
+  testimonialRole: string | null;
   status: PublicationStatus;
   publishedAt: Date | null;
 }
@@ -49,6 +54,7 @@ export interface AdminCase {
   anonymizeClient: boolean;
   year: number | null;
   coverImageUrl: string | null;
+  demoUrl: string | null;
   includeInKnowledgeBase: boolean;
   sortOrder: number;
   /** Non-deleted technologies, in chip order. */

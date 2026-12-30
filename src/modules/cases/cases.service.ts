@@ -4,6 +4,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import type { CaseType, Locale } from '../../generated/prisma/enums.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { resolvePublicBlocks } from './case-blocks.js';
+import { publicResult, publicTestimonial } from './case-proof.js';
 import type {
   PublicCaseDetail,
   PublicCaseListItem,
@@ -37,6 +38,8 @@ const LIST_SELECT = {
   tagline: true,
   summary: true,
   industry: true,
+  resultValue: true,
+  resultLabel: true,
   case: {
     select: {
       type: true,
@@ -69,6 +72,7 @@ function toListItem(row: ListRow): PublicCaseListItem {
     year: row.case.year,
     coverImageUrl: row.case.coverImageUrl,
     technologies: toChips(row.case.technologies),
+    result: publicResult(row),
   };
 }
 
@@ -130,9 +134,13 @@ export class CasesService {
         seoTitle: true,
         seoDescription: true,
         publishedAt: true,
+        testimonialQuote: true,
+        testimonialAuthor: true,
+        testimonialRole: true,
         case: {
           select: {
             ...LIST_SELECT.case.select,
+            demoUrl: true,
             client: true,
             anonymizeClient: true,
             images: { select: { id: true, url: true, alt: true } },
@@ -160,6 +168,8 @@ export class CasesService {
     return {
       ...toListItem(row),
       client: row.case.anonymizeClient ? null : row.case.client,
+      demoUrl: row.case.demoUrl,
+      testimonial: publicTestimonial(row),
       blocks: resolvePublicBlocks(row.blocks, row.case.images, locale),
       seoTitle: row.seoTitle,
       seoDescription: row.seoDescription,

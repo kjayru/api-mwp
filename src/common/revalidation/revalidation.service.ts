@@ -10,6 +10,7 @@ export const RevalidationTag = {
   blog: 'blog',
   post: (slug: string) => `post:${slug}`,
   settings: 'settings',
+  team: 'team',
 } as const;
 
 export interface RevalidationOptions {

@@ -30,6 +30,9 @@ export interface PublicSiteSettings {
   /** Seven keys, mon..sun (shown on /contacto). */
   businessHours: BusinessHours;
   timezone: string;
+  /** Legal identity of the studio; taxId is the RUC. */
+  legalName: string | null;
+  taxId: string | null;
 }
 
 export interface AdminSiteSettings extends PublicSiteSettings {
@@ -49,6 +52,8 @@ function toView(row: SiteSettings | null): AdminSiteSettings {
       socialLinks: parseSocialLinks(null),
       businessHours: normalizeBusinessHours(DEFAULT_BUSINESS_HOURS),
       timezone: DEFAULT_SITE_TIME_ZONE,
+      legalName: null,
+      taxId: null,
       meetingDurationMinutes: DEFAULT_MEETING_DURATION,
       updatedAt: null,
     };
@@ -60,6 +65,8 @@ function toView(row: SiteSettings | null): AdminSiteSettings {
     socialLinks: parseSocialLinks(row.socialLinks),
     businessHours: normalizeBusinessHours(row.businessHours),
     timezone: row.timezone,
+    legalName: row.legalName,
+    taxId: row.taxId,
     meetingDurationMinutes: row.meetingDurationMinutes,
     updatedAt: row.updatedAt,
   };
@@ -74,9 +81,13 @@ export class SettingsService {
   ) {}
 
   async getPublic(): Promise<PublicSiteSettings> {
-    const { contactEmail, whatsapp, socialLinks, businessHours, timezone } =
-      await this.getAdmin();
-    return { contactEmail, whatsapp, socialLinks, businessHours, timezone };
+    const {
+      notificationEmail: _private,
+      meetingDurationMinutes: _internal,
+      updatedAt: _updatedAt,
+      ...publicView
+    } = await this.getAdmin();
+    return publicView;
   }
 
   async getAdmin(): Promise<AdminSiteSettings> {
@@ -113,6 +124,8 @@ export class SettingsService {
       } as Prisma.InputJsonValue,
       businessHours: businessHours as Prisma.InputJsonValue,
       timezone: canonicalTimeZone(dto.timezone),
+      legalName: dto.legalName,
+      taxId: dto.taxId,
       meetingDurationMinutes: dto.meetingDurationMinutes,
     };
     const row = await this.prisma.siteSettings.upsert({

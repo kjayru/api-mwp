@@ -46,6 +46,8 @@ const SETTINGS = {
   },
   timezone: 'America/Lima',
   meetingDurationMinutes: 30,
+  legalName: 'Mi Web Profesional S.A.C.',
+  taxId: '20123456789',
 };
 
 const FORM = {
@@ -532,6 +534,8 @@ describe('Phase 5 (e2e): leads, visits, settings, users and search', () => {
         socialLinks: SETTINGS.socialLinks,
         businessHours: SETTINGS.businessHours,
         timezone: 'America/Lima',
+        legalName: SETTINGS.legalName,
+        taxId: SETTINGS.taxId,
       });
       expect(res.body).not.toHaveProperty('notificationEmail');
     });

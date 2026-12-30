@@ -25,6 +25,7 @@ import {
   storedBlocks,
   validateCaseBlocks,
 } from './case-blocks.js';
+import { assertProofComplete, mergeProof, PROOF_FIELDS } from './case-proof.js';
 import { CASE_NOT_FOUND } from './cases.service.js';
 import type { CaseBlock } from './entities/case-block.entity.js';
 import type { AdminCasesQueryDto } from './dto/admin-cases-query.dto.js';
@@ -134,6 +135,7 @@ function toAdminCase(row: AdminCaseRow): AdminCase {
     anonymizeClient: row.anonymizeClient,
     year: row.year,
     coverImageUrl: row.coverImageUrl,
+    demoUrl: row.demoUrl,
     includeInKnowledgeBase: row.includeInKnowledgeBase,
     sortOrder: row.sortOrder,
     technologyIds: row.technologies.map((t) => t.technologyId),
@@ -147,6 +149,11 @@ function toAdminCase(row: AdminCaseRow): AdminCase {
       blocks: storedBlocks(t.blocks),
       seoTitle: t.seoTitle,
       seoDescription: t.seoDescription,
+      resultValue: t.resultValue,
+      resultLabel: t.resultLabel,
+      testimonialQuote: t.testimonialQuote,
+      testimonialAuthor: t.testimonialAuthor,
+      testimonialRole: t.testimonialRole,
       status: t.status,
       publishedAt: t.publishedAt,
     })),
@@ -293,8 +300,12 @@ export class AdminCasesService {
       .$transaction(async (tx) => {
         const translations: Prisma.CaseTranslationCreateWithoutCaseInput[] = [];
         for (const locale of requested) {
-          const { title, slug } = dto.translations[locale]!;
+          const translation = dto.translations[locale]!;
+          const { title, slug } = translation;
+          const proof = mergeProof(null, translation);
+          assertProofComplete(locale, proof);
           translations.push({
+            ...proof,
             locale,
             title,
             slug: slug
@@ -306,6 +317,7 @@ export class AdminCasesService {
         const created = await tx.case.create({
           data: {
             type: dto.type,
+            demoUrl: dto.demoUrl,
             sortOrder: await this.nextSortOrder(tx),
             translations: { create: translations },
           },
@@ -349,6 +361,7 @@ export class AdminCasesService {
             anonymizeClient: dto.anonymizeClient,
             year: dto.year,
             coverImageUrl: dto.coverImageUrl,
+            demoUrl: dto.demoUrl,
             includeInKnowledgeBase: dto.includeInKnowledgeBase,
             sortOrder: dto.sortOrder,
             // Translation, image and technology edits also count as a change.
@@ -393,6 +406,11 @@ export class AdminCasesService {
       patch.blocks === undefined
         ? undefined
         : validateCaseBlocks(patch.blocks, imageIds);
+    const proof = mergeProof(existing ?? null, patch);
+    // Only when the patch touches them, so unrelated edits are never blocked.
+    if (PROOF_FIELDS.some((field) => patch[field] !== undefined)) {
+      assertProofComplete(locale, proof);
+    }
 
     if (!existing) {
       if (!patch.title) {
@@ -415,6 +433,7 @@ export class AdminCasesService {
           blocks: toJson(blocks ?? []),
           seoTitle: emptyToNull(patch.seoTitle),
           seoDescription: emptyToNull(patch.seoDescription),
+          ...proof,
         },
       });
       return slug;
@@ -452,6 +471,11 @@ export class AdminCasesService {
         blocks: blocks === undefined ? undefined : toJson(blocks),
         seoTitle: emptyToNull(patch.seoTitle),
         seoDescription: emptyToNull(patch.seoDescription),
+        resultValue: patch.resultValue,
+        resultLabel: patch.resultLabel,
+        testimonialQuote: patch.testimonialQuote,
+        testimonialAuthor: patch.testimonialAuthor,
+        testimonialRole: patch.testimonialRole,
       },
     });
     return merged.slug;

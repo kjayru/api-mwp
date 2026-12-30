@@ -11,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   Validate,
   ValidateIf,
   ValidateNested,
@@ -19,9 +20,13 @@ import {
   type ValidatorConstraintInterface,
 } from 'class-validator';
 import { ReportInvalidFields } from '../../../common/validation/app-validation.pipe.js';
+import { TrimToNull } from '../../../common/validation/transforms.js';
 import { isValidTimeZone } from '../../calendar/time-zones.js';
 import {
+  LEGAL_NAME_MAX_LENGTH,
+  LEGAL_NAME_MIN_LENGTH,
   MAX_INTERVALS_PER_DAY,
+  TAX_ID_PATTERN,
   MEETING_DURATION_MAX,
   MEETING_DURATION_MIN,
   MEETING_DURATION_STEP,
@@ -164,6 +169,28 @@ export class UpdateSiteSettingsDto {
     message: 'whatsapp debe ser null o un número de 8 a 15 dígitos',
   })
   whatsapp: string | null;
+
+  @TrimToNull()
+  @NullOr()
+  @IsString({ message: 'legalName debe ser null o un texto' })
+  @MinLength(LEGAL_NAME_MIN_LENGTH, {
+    message: `legalName debe tener entre ${LEGAL_NAME_MIN_LENGTH} y ${LEGAL_NAME_MAX_LENGTH} caracteres`,
+  })
+  @MaxLength(LEGAL_NAME_MAX_LENGTH, {
+    message: `legalName debe tener entre ${LEGAL_NAME_MIN_LENGTH} y ${LEGAL_NAME_MAX_LENGTH} caracteres`,
+  })
+  legalName: string | null;
+
+  /** RUC: spaces and dashes are stripped before checking; "" counts as null. */
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.replace(/[\s-]/g, '') || null : value,
+  )
+  @NullOr()
+  @IsString({ message: 'taxId debe ser null o un RUC de 11 dígitos' })
+  @Matches(TAX_ID_PATTERN, {
+    message: 'taxId debe ser null o un RUC de 11 dígitos',
+  })
+  taxId: string | null;
 
   @IsObject({ message: 'socialLinks debe ser un objeto' })
   @ValidateNested()

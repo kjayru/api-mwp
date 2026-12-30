@@ -6,6 +6,12 @@ export const Trim = () =>
     typeof value === 'string' ? value.trim() : value,
   );
 
+/** Like Trim, and a blank string becomes null (optional text fields). */
+export const TrimToNull = () =>
+  Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() || null : value,
+  );
+
 /** Query-string boolean: "true" / "false" -> true / false. */
 export const ToBoolean = () =>
   Transform(({ value }: { value: unknown }) => {

@@ -22,6 +22,7 @@ import {
   SLUG_MESSAGE,
   SLUG_PATTERN,
 } from '../../../common/slug.js';
+import { ReportInvalidFields } from '../../../common/validation/app-validation.pipe.js';
 import { IsOptionalNonNull } from '../../../common/validation/is-optional-non-null.js';
 import {
   HTTP_URL_OPTIONS,
@@ -30,6 +31,7 @@ import {
 } from '../../../common/validation/transforms.js';
 import { CaseType } from '../../../generated/prisma/enums.js';
 import { BLOCK_LIMITS } from '../case-blocks.js';
+import { CaseProofTranslationDto, IsDemoUrl } from './case-proof.dto.js';
 import { CASE_TITLE_MAX } from './create-case.dto.js';
 
 export const MAX_LINKED_TECHNOLOGIES = 50;
@@ -38,7 +40,7 @@ export const MAX_LINKED_TECHNOLOGIES = 50;
  * Partial translation. When the locale does not exist yet it is created
  * (DRAFT) and `title` is required. Nullable fields accept `null` to clear them.
  */
-export class UpdateCaseTranslationDto {
+export class UpdateCaseTranslationDto extends CaseProofTranslationDto {
   @IsOptionalNonNull()
   @Trim()
   @IsString()
@@ -105,6 +107,7 @@ export class UpdateCaseTranslationsDto {
 }
 
 /** `PATCH /admin/cases/:id`: any subset of the editable fields. */
+@ReportInvalidFields({ depth: 3 })
 export class UpdateCaseDto {
   @IsOptionalNonNull()
   @IsEnum(CaseType, {
@@ -134,6 +137,9 @@ export class UpdateCaseDto {
   })
   @MaxLength(URL_MAX_LENGTH)
   coverImageUrl?: string | null;
+
+  @IsDemoUrl()
+  demoUrl?: string | null;
 
   @IsOptionalNonNull()
   @IsBoolean()

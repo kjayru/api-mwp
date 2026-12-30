@@ -51,6 +51,45 @@ describe('knowledge sources', () => {
     expect(planned[1].chunks[0].sourceKey).toBe('caso:cortemaestro-en#0');
   });
 
+  it('includes the result and the testimonial, scrubbing an anonymised client', async () => {
+    const findMany = vi.fn().mockResolvedValue([
+      {
+        id: 'case-2',
+        type: 'SAAS',
+        client: 'Acme',
+        anonymizeClient: true,
+        year: 2026,
+        technologies: [],
+        translations: [
+          {
+            locale: 'ES',
+            title: 'Portal',
+            slug: 'portal',
+            tagline: null,
+            summary: 'Resumen',
+            industry: null,
+            blocks: [],
+            resultValue: '3x',
+            resultLabel: 'pedidos online',
+            testimonialQuote: 'En Acme todo cambió',
+            testimonialAuthor: 'Ana',
+            testimonialRole: 'Gerente',
+          },
+        ],
+      },
+    ]);
+    const db = { case: { findMany } } as unknown as Prisma.TransactionClient;
+
+    const [planned] = await planCases(db);
+    const content = planned.chunks.map((c) => c.content).join('\n');
+
+    expect(content).toContain('Resultado destacado: 3x pedidos online');
+    expect(content).toContain(
+      '## Testimonio\n"En el cliente todo cambió"\n— Ana, Gerente',
+    );
+    expect(content).not.toContain('Acme');
+  });
+
   it('skips published FAQ translations without an answer', async () => {
     const findMany = vi.fn().mockResolvedValue([
       {

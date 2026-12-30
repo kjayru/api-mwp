@@ -179,6 +179,8 @@ model Case {
   anonymizeClient        Boolean   @default(false) @map("anonymize_client")
   year                   Int?
   coverImageUrl          String?   @map("cover_image_url")
+  /// Public demo of the product (https only).
+  demoUrl                String?   @map("demo_url")
   includeInKnowledgeBase Boolean   @default(true) @map("include_in_knowledge_base")
   sortOrder              Int       @default(0) @map("sort_order")
   createdAt              DateTime  @default(now()) @map("created_at")
@@ -208,6 +210,13 @@ model CaseTranslation {
   /// { type: "text", title, body } | { type: "gallery", imageIds, caption? } |
   /// { type: "metrics", items: [{ value, label }] }
   blocks         Json              @default("[]")
+  /// Headline figure of the case ("3x" + "pedidos online"): both or neither.
+  resultValue       String?        @map("result_value")
+  resultLabel       String?        @map("result_label")
+  /// A quote needs an author; author and role need a quote.
+  testimonialQuote  String?        @map("testimonial_quote")
+  testimonialAuthor String?        @map("testimonial_author")
+  testimonialRole   String?        @map("testimonial_role")
   seoTitle       String?           @map("seo_title")
   seoDescription String?           @map("seo_description") @db.VarChar(160)
   status         PublicationStatus @default(DRAFT)
@@ -349,6 +358,45 @@ model ServiceTechnology {
 }
 
 // ---------------------------------------------------------------------------
+// Team
+// ---------------------------------------------------------------------------
+
+/// People shown on the public site. Deleted for good (no soft delete).
+model TeamMember {
+  id          String   @id @default(cuid())
+  /// Proper noun, not translated.
+  name        String
+  photoUrl    String?  @map("photo_url")
+  linkedinUrl String?  @map("linkedin_url")
+  sortOrder   Int      @default(0) @map("sort_order")
+  isPublished Boolean  @default(false) @map("is_published")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  translations TeamMemberTranslation[]
+
+  @@index([sortOrder])
+  @@map("team_members")
+}
+
+/// A member without a row for a locale is not shown in that locale.
+model TeamMemberTranslation {
+  id           String   @id @default(cuid())
+  teamMemberId String   @map("team_member_id")
+  locale       Locale
+  role         String
+  /// Plain text with line breaks.
+  bio          String?
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  teamMember TeamMember @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
+
+  @@unique([teamMemberId, locale])
+  @@map("team_member_translations")
+}
+
+// ---------------------------------------------------------------------------
 // Blog
 // ---------------------------------------------------------------------------
 
@@ -475,6 +523,10 @@ model SiteSettings {
   whatsapp               String?
   /// { "linkedin": url | null, "github": url | null, "instagram": url | null }
   socialLinks            Json     @default("{}") @map("social_links")
+  /// Legal identity shown on the public site.
+  legalName              String?  @map("legal_name")
+  /// Peruvian RUC: 11 digits.
+  taxId                  String?  @map("tax_id")
   /// Per weekday ("mon".."sun"): list of { start: "HH:mm", end: "HH:mm" }; [] = closed.
   businessHours          Json     @map("business_hours")
   timezone               String   @default("America/Lima")

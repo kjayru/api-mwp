@@ -68,6 +68,8 @@ const SETTINGS = {
   },
   timezone: 'America/Lima',
   meetingDurationMinutes: 30,
+  legalName: null,
+  taxId: null,
 };
 
 const FORM = {

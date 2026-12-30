@@ -193,6 +193,11 @@ describe('AdminCasesService', () => {
                 title: 'Diseño de muebles',
                 slug: 'diseno-de-muebles-2',
                 summary: '',
+                resultValue: null,
+                resultLabel: null,
+                testimonialQuote: null,
+                testimonialAuthor: null,
+                testimonialRole: null,
               },
             ],
           },
@@ -616,6 +621,60 @@ describe('AdminCasesService', () => {
       );
       expect(prisma.caseImage.delete).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('AdminCasesService proof fields', () => {
+  const prisma = {
+    case: { findFirst: vi.fn(), update: vi.fn() },
+    caseTranslation: { update: vi.fn(), findUnique: vi.fn() },
+    $transaction: vi.fn(),
+  };
+  const knowledge = { scheduleCase: vi.fn() };
+  const service = new AdminCasesService(
+    prisma as unknown as PrismaService,
+    { revalidate: vi.fn() } as unknown as RevalidationService,
+    knowledge as unknown as KnowledgeSyncService,
+  );
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    prisma.$transaction.mockImplementation(
+      async (fn: (tx: typeof prisma) => unknown) => fn(prisma),
+    );
+    prisma.case.findFirst.mockResolvedValue(
+      caseRow({
+        translations: [
+          translation('ES', { resultValue: '3x', resultLabel: 'pedidos' }),
+        ],
+      }),
+    );
+  });
+
+  it('accepts one field of a pair when the other is already stored', async () => {
+    await service.update('case-1', {
+      translations: { ES: { resultValue: '4x' } },
+    });
+
+    expect(prisma.caseTranslation.update.mock.calls[0][0].data).toMatchObject({
+      resultValue: '4x',
+      resultLabel: undefined,
+    });
+    expect(knowledge.scheduleCase).toHaveBeenCalledWith('case-1');
+  });
+
+  it('rejects clearing one field of a pair, and saves nothing', async () => {
+    const error = await rejection(
+      service.update('case-1', {
+        translations: { ES: { resultLabel: null } },
+      }),
+    );
+
+    expect(error.getResponse()).toMatchObject({
+      details: { fields: ['translations.ES.resultLabel'] },
+    });
+    expect(prisma.caseTranslation.update).not.toHaveBeenCalled();
+    expect(knowledge.scheduleCase).not.toHaveBeenCalled();
   });
 });
 

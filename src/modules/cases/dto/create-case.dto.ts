@@ -15,11 +15,13 @@ import {
   SLUG_PATTERN,
 } from '../../../common/slug.js';
 import { Trim } from '../../../common/validation/transforms.js';
+import { ReportInvalidFields } from '../../../common/validation/app-validation.pipe.js';
 import { CaseType } from '../../../generated/prisma/enums.js';
+import { CaseProofTranslationDto, IsDemoUrl } from './case-proof.dto.js';
 
 export const CASE_TITLE_MAX = 200;
 
-export class CreateCaseTranslationDto {
+export class CreateCaseTranslationDto extends CaseProofTranslationDto {
   @Trim()
   @IsString()
   @IsNotEmpty({ message: 'title no debe estar vacío' })
@@ -48,11 +50,15 @@ export class CreateCaseTranslationsDto {
 }
 
 /** `POST /admin/cases`: minimal body; everything else gets defaults and DRAFT. */
+@ReportInvalidFields({ depth: 3 })
 export class CreateCaseDto {
   @IsEnum(CaseType, {
     message: 'type debe ser SAAS, ECOMMERCE, WEB_CMS, TOOL o PLATFORM',
   })
   type: CaseType;
+
+  @IsDemoUrl()
+  demoUrl?: string | null;
 
   /** At least one locale (checked by the service). */
   @IsObject()

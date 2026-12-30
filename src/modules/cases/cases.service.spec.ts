@@ -88,6 +88,7 @@ describe('CasesService', () => {
           year: 2025,
           coverImageUrl: 'https://cdn/c.png',
           technologies: [{ name: '.NET Core', slug: 'dotnet-core' }],
+          result: null,
         },
       ]);
       const args = caseTranslation.findMany.mock.calls[0][0];
